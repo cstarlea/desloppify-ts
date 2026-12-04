@@ -147,8 +147,8 @@ def project(tmp_path, monkeypatch):
         SimpleNamespace(state=state, state_path=state_file, config={})
     )
     plan = saved[-1]
-    assert "auto/unused" in plan["clusters"]
-    set_focus(plan, "auto/unused")
+    assert "auto/unused-imports" in plan["clusters"]
+    set_focus(plan, "auto/unused-imports")
     state_mod.save_state(state, state_file)
     save_plan(plan, plan_file)
     return SimpleNamespace(state_file=state_file, plan_file=plan_file)
@@ -198,7 +198,7 @@ def test_autofix_updates_the_living_plan(project, capsys):
     plan = load_plan(project.plan_file)
     assert not set(UNUSED_IDS) & set(plan["queue_order"])
     assert plan["active_cluster"] is None
-    assert plan["clusters"]["auto/unused"]["execution_status"] == "done"
+    assert plan["clusters"]["auto/unused-imports"]["execution_status"] == "done"
     assert plan["uncommitted_issues"] == UNUSED_IDS
     assert plan["uncommitted_autofix"] == UNUSED_IDS
     assert any(
@@ -209,12 +209,12 @@ def test_autofix_updates_the_living_plan(project, capsys):
 
 def test_next_after_autofix_agrees_with_the_plan(project, capsys, monkeypatch):
     before = _cli(capsys, monkeypatch, "next")
-    assert "Cluster: auto/unused" in before
+    assert "Cluster: auto/unused-imports" in before
 
     _autofix(project, UNUSED_IDS)
     out = _cli(capsys, monkeypatch, "next")
 
-    assert "Cluster: auto/unused" not in out
+    assert "Cluster: auto/unused-imports" not in out
     assert "Focus:" not in out
     assert "stale" not in out
     assert "9 resolved issues uncommitted (9 by autofix)" in out
@@ -224,8 +224,8 @@ def test_partial_autofix_counts_only_live_cluster_members(project, capsys, monke
     _autofix(project, UNUSED_IDS[:6])
     out = _cli(capsys, monkeypatch, "next")
 
-    assert "Cluster: auto/unused (3 remaining" in out
-    assert "Focus: `auto/unused` — 3/3 items remaining" in out
+    assert "Cluster: auto/unused-imports (3 remaining" in out
+    assert "Focus: `auto/unused-imports` — 3/3 items remaining" in out
     assert "stale" not in out
 
 

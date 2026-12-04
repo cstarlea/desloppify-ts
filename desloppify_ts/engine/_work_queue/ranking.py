@@ -13,6 +13,7 @@ from desloppify_ts.engine._state.filtering import path_scoped_issues
 from desloppify_ts.engine._state.schema import StateModel
 from desloppify_ts.engine._work_queue.helpers import (
     ACTION_TYPE_PRIORITY,
+    action_type_for_issue,
     detail_dict,
     is_review_issue,
     is_subjective_issue,
@@ -21,7 +22,6 @@ from desloppify_ts.engine._work_queue.helpers import (
     scope_matches,
     slugify,
     status_matches,
-    supported_fixers_for_item,
     workflow_stage_name,
 )
 from desloppify_ts.engine._work_queue.ranking_output import (
@@ -33,6 +33,7 @@ from desloppify_ts.engine._work_queue.synthetic import subjective_strict_scores
 from desloppify_ts.engine._work_queue.types import WorkQueueItem
 from desloppify_ts.engine.planning.helpers import CONFIDENCE_ORDER
 from desloppify_ts.engine.policy.zones import should_skip_detector_in_zone
+from desloppify_ts.languages.framework import fixer_for_issue
 
 logger = logging.getLogger(__name__)
 
@@ -181,12 +182,11 @@ def build_issue_items(
         # Zone-skipped and evidence-only (below standalone confidence) findings.
         if _never_queued(issue_id, issue, forced_ids):
             continue
-        meta = DETECTORS.get(issue.get("detector", ""))
-
         item = cast(WorkQueueItem, dict(issue))
         item["id"] = issue_id
         item["kind"] = "issue"
-        item["action_type"] = meta.action_type if meta is not None else "manual_fix"
+        fixer = fixer_for_issue(issue)
+        item["action_type"] = action_type_for_issue(item, fixer)
         item["is_review"] = is_review_issue(item)
         item["is_subjective"] = is_subjective_issue(item)
         item["review_weight"] = review_issue_weight(item) if item["is_review"] else None
@@ -199,11 +199,7 @@ def build_issue_items(
                 dim_key, subjective_scores.get(dim_name.lower(), 100.0)
             )
         item["subjective_score"] = subjective_score
-        supported_fixers = supported_fixers_for_item(state, item)
-        item["primary_command"] = primary_command_for_issue(
-            item,
-            supported_fixers=supported_fixers,
-        )
+        item["primary_command"] = primary_command_for_issue(item, fixer=fixer)
 
         if not scope_matches(item, scope):
             continue

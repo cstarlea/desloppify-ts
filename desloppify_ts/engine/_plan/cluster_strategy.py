@@ -8,6 +8,7 @@ from desloppify_ts.engine._state.issue_semantics import (
     is_assessment_request,
     is_review_finding,
 )
+from desloppify_ts.languages.framework import autofix_command, fixer_for_issue
 
 
 def grouping_key(issue: dict, meta: DetectorMeta | None) -> str | None:
@@ -31,12 +32,11 @@ def grouping_key(issue: dict, meta: DetectorMeta | None) -> str | None:
     if meta.needs_judgment:
         return None
 
-    if meta.action_type == "auto_fix":
-        detail = issue.get("detail") or {}
-        kind = detail.get("kind", "")
-        if kind:
-            return f"auto::{detector}::{kind}"
-        return f"auto::{detector}"
+    # One cluster per fixer: its action is that fixer's command, so it may
+    # only hold the findings that fixer handles.
+    fixer = fixer_for_issue(issue)
+    if fixer:
+        return f"auto::{detector}::{fixer}"
 
     detail = issue.get("detail") or {}
     kind = detail.get("kind", "")
@@ -53,6 +53,8 @@ def cluster_name_from_key(key: str) -> str:
         if prefix_type == "review":
             return f"{AUTO_PREFIX}review-{parts[1]}"
         return f"{AUTO_PREFIX}{parts[1]}"
+    if len(parts) == 3 and parts[0] == "auto":
+        return f"{AUTO_PREFIX}{parts[2]}"
     if len(parts) == 3:
         return f"{AUTO_PREFIX}{parts[1]}-{parts[2]}"
     return f"{AUTO_PREFIX}{key.replace('::', '-')}"
@@ -73,23 +75,10 @@ def generate_description(
 
     display = meta.display if meta else detector
 
-    if meta and meta.action_type == "auto_fix":
+    if members and fixer_for_issue(members[0]):
         return f"Remove {count} {display} issues"
 
     return f"Fix {count} {display} issues"
-
-
-def subtype_has_fixer(meta: DetectorMeta, subtype: str | None) -> str | None:
-    """Check if a subtype maps to a detector fixer."""
-    if not meta.fixers or not subtype:
-        return None
-    fixer_name = subtype.replace("_", "-")
-    if fixer_name in meta.fixers:
-        return fixer_name
-    for fixer in meta.fixers:
-        if subtype in fixer:
-            return fixer
-    return None
 
 
 def strip_guidance_examples(guidance: str) -> str:
@@ -106,20 +95,29 @@ _ACTION_TYPE_TEMPLATES: dict[str, str] = {
 }
 
 
+def fixer_from_key(key: str) -> str | None:
+    """The fixer an ``auto::<detector>::<fixer>`` grouping key stands for."""
+    parts = key.split("::")
+    if len(parts) == 3 and parts[0] == "auto":
+        return parts[2]
+    return None
+
+
 def generate_action(
     meta: DetectorMeta | None,
     subtype: str | None,
+    *,
+    fixer: str | None = None,
 ) -> str:
-    """Generate an action string from detector metadata."""
+    """Generate an action string from detector metadata.
+
+    ``fixer`` is the fixer that handles every member of the cluster, if any.
+    """
+    if fixer:
+        return autofix_command(fixer)
+
     if meta is None:
         return "review and fix each issue"
-
-    if subtype and meta.fixers:
-        matched_fixer = subtype_has_fixer(meta, subtype)
-        if matched_fixer:
-            return f"desloppify-ts autofix {matched_fixer} --dry-run"
-    elif meta.action_type == "auto_fix" and meta.fixers:
-        return f"desloppify-ts autofix {meta.fixers[0]} --dry-run"
 
     if meta.tool == "move":
         return "desloppify-ts move"
@@ -134,6 +132,7 @@ def generate_action(
 
 __all__ = [
     "cluster_name_from_key",
+    "fixer_from_key",
     "generate_action",
     "generate_description",
     "grouping_key",

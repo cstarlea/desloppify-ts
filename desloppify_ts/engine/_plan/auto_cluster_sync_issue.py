@@ -17,6 +17,9 @@ from desloppify_ts.engine._plan.cluster_strategy import (
     cluster_name_from_key as _cluster_name_from_key,
 )
 from desloppify_ts.engine._plan.cluster_strategy import (
+    fixer_from_key as _fixer_from_key,
+)
+from desloppify_ts.engine._plan.cluster_strategy import (
     generate_action as _generate_action,
 )
 from desloppify_ts.engine._plan.cluster_strategy import (
@@ -227,10 +230,11 @@ def sync_issue_clusters(
         members = [issue_data[fid] for fid in member_ids if fid in issue_data]
 
         key_parts = key.split("::")
-        subtype = key_parts[2] if len(key_parts) >= 3 else None
+        fixer = _fixer_from_key(key)
+        subtype = key_parts[2] if len(key_parts) >= 3 and not fixer else None
 
         description = _generate_description(members, meta)
-        action = _generate_action(meta, subtype)
+        action = _generate_action(meta, subtype, fixer=fixer)
 
         existing_name = existing_by_key.get(key)
         if existing_name and existing_name in clusters:
