@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import contextvars
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -21,6 +24,13 @@ from desloppify_ts.languages._framework.treesitter.cohesion import (
     make_cohesion_phase,
 )
 from desloppify_ts.languages._framework.treesitter.parsing import _get_parser
+from desloppify_ts.languages.typescript.detectors.deps.imports import ImportExtractor
+from desloppify_ts.languages.typescript.syntax.tree import (
+    get_parser,
+    parse_text,
+    parsed_file,
+)
+from desloppify_ts.languages.typescript.syntax.validation import count_syntax_errors
 
 needs_treesitter = pytest.mark.skipif(
     not is_available(), reason="tree-sitter-language-pack not installed"
@@ -80,6 +90,109 @@ class TestParseTreeCache:
             disable_parse_cache()
             assert not cache._enabled
             assert cache._trees == {}
+
+
+# Big enough that a parse outlasts the interpreter's thread switch interval,
+# so two threads really are inside the parser at the same time.
+_LARGE_SOURCE = (
+    'import { f } from "./f";\n'
+    + "export const values = [\n"
+    + "".join(f"  f({i}, (x: number) => x + {i}),\n" for i in range(3000))
+    + "];\n"
+)
+
+
+def _on_two_threads(work):
+    """Run ``work()`` on two threads at once, the way the scan's prefetch does.
+
+    Returns both results; a thread's exception is re-raised here.
+    """
+    start = threading.Barrier(2)
+
+    def call():
+        start.wait(timeout=30)
+        return work()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        futures = [pool.submit(contextvars.copy_context().run, call) for _ in range(2)]
+        return [future.result(timeout=120) for future in futures]
+
+
+@needs_treesitter
+class TestConcurrentParsing:
+    """tree-sitter 0.27 raises "the parser is already in use" when two threads
+    parse with one Parser; a scan parses on the main and a prefetch thread."""
+
+    def test_parse_text_on_two_threads(self):
+        first, second = _on_two_threads(
+            lambda: [parse_text(_LARGE_SOURCE, "values.ts") for _ in range(10)]
+        )
+        for parsed in first + second:
+            assert parsed is not None
+            assert not parsed.root.has_error
+
+    def test_parsed_file_on_two_threads(self, tmp_path):
+        files = [
+            _write(tmp_path, f"values{i}.ts", f"{_LARGE_SOURCE}export const n = {i};\n")
+            for i in range(8)
+        ]
+        with runtime_scope(make_runtime_context()):
+            enable_parse_cache()
+            try:
+                first, second = _on_two_threads(
+                    lambda: [parsed_file(filepath) for filepath in files]
+                )
+            finally:
+                disable_parse_cache()
+        for filepath, mine, theirs in zip(files, first, second, strict=True):
+            assert mine is not None and theirs is not None
+            assert mine.source == theirs.source == Path(filepath).read_bytes()
+            assert not mine.root.has_error
+            assert str(mine.root) == str(theirs.root)
+            # Each thread reads its own Tree object.
+            assert mine.tree is not theirs.tree
+
+    def test_shared_helpers_on_two_threads(self):
+        extractor = ImportExtractor()
+
+        def work():
+            return [
+                (
+                    [ref.specifier for ref in extractor.extract_text(_LARGE_SOURCE)],
+                    count_syntax_errors(_LARGE_SOURCE, "values.ts"),
+                )
+                for _ in range(5)
+            ]
+
+        first, second = _on_two_threads(work)
+        assert first + second == [(["./f"], 0)] * 10
+
+    def test_each_thread_has_its_own_parser(self):
+        mine = get_parser("tsx")
+        assert mine is not None
+        assert get_parser("tsx") is mine
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            theirs = pool.submit(get_parser, "tsx").result(timeout=30)
+        assert theirs is not None
+        assert theirs is not mine
+
+    def test_cached_tree_is_copied_for_another_thread(self, ts_file):
+        with runtime_scope(make_runtime_context()):
+            enable_parse_cache()
+            try:
+                mine = parsed_file(ts_file)
+                with ThreadPoolExecutor(max_workers=1) as pool:
+                    theirs, theirs_again = pool.submit(
+                        contextvars.copy_context().run,
+                        lambda: (parsed_file(ts_file), parsed_file(ts_file)),
+                    ).result(timeout=30)
+                assert parsed_file(ts_file).tree is mine.tree
+            finally:
+                disable_parse_cache()
+        assert theirs.tree is not mine.tree
+        assert theirs.tree is theirs_again.tree
+        assert theirs.source is mine.source
+        assert str(theirs.root) == str(mine.root)
 
 
 @needs_treesitter

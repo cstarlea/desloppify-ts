@@ -9,11 +9,17 @@ callers decide how to degrade.
 through the scan-scoped parse cache, so each file is parsed once per grammar
 however many detectors ask. The cache is cleared when a scan starts and ends.
 Typed queries over the result live in ``syntax.queries``.
+
+A scan parses on more than one thread (the security prefetch runs beside the
+first phases). A tree-sitter parser can run one parse at a time, so each
+thread has its own (``get_parser``), and the cache hands each thread its own
+tree.
 """
 
 from __future__ import annotations
 
 import logging
+import threading
 from bisect import bisect_right
 from dataclasses import dataclass
 from functools import cached_property
@@ -35,7 +41,7 @@ from desloppify_ts.languages.typescript.syntax.lines import (
 logger = logging.getLogger(__name__)
 
 _TYPESCRIPT_GRAMMAR_SUFFIXES = frozenset({".ts", ".mts", ".cts"})
-_PARSERS: dict[str, object] = {}
+_PARSERS = threading.local()
 
 
 def grammar_for(path: str | Path) -> str:
@@ -52,9 +58,15 @@ def grammar_for(path: str | Path) -> str:
 
 
 def get_parser(grammar: str):
-    """A parser for ``grammar``, or None when tree-sitter can't provide one."""
-    if grammar in _PARSERS:
-        return _PARSERS[grammar]
+    """The calling thread's parser for ``grammar``, or None when tree-sitter
+    can't provide one.
+
+    Parse with it on this thread only: tree-sitter 0.27 raises "the parser is
+    already in use" when two threads parse with one parser.
+    """
+    parsers: dict[str, object] = _PARSERS.__dict__
+    if grammar in parsers:
+        return parsers[grammar]
     if not is_available():
         return None
     try:
@@ -62,7 +74,7 @@ def get_parser(grammar: str):
     except PARSE_INIT_ERRORS as exc:  # recorded as a grammar load failure
         logger.debug("tree-sitter %s grammar unavailable: %s", grammar, exc)
         return None
-    _PARSERS[grammar] = parser
+    parsers[grammar] = parser
     return parser
 
 
