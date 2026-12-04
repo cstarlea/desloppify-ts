@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import re
 from pathlib import Path
 
 from desloppify_ts.base.discovery.file_paths import rel
@@ -42,6 +41,7 @@ from .detector_safety import (
 )
 from .detector_statements import _detect_statement_smells
 from .detector_types import TYPE_SAFETY_SMELLS, _detect_type_safety
+from .detector_urls import _detect_hardcoded_urls
 from .helpers import (
     _file_context,
     _regex_line_matches,
@@ -55,6 +55,7 @@ _MULTI_LINE_DETECTORS = (
     _detect_dead_useeffects,
     _detect_empty_if_chains,
     _detect_error_no_throw,
+    _detect_hardcoded_urls,
     _detect_high_cyclomatic_complexity,
     _detect_magic_numbers,
     _detect_monster_functions,
@@ -104,11 +105,6 @@ def detect_smells(path: Path) -> tuple[list[dict], int]:
             for i, line in _regex_line_matches(
                 ctx, check["pattern"], check.get("anchor", "code")
             ):
-                if check["id"] == "hardcoded_url" and re.match(
-                    r"^(?:export\s+)?(?:const|let|var)\s+[A-Z_][A-Z0-9_]*\s*=",
-                    line.strip(),
-                ):
-                    continue
                 smell_counts[check["id"]].append(
                     {
                         "file": filepath,
