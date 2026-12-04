@@ -6,7 +6,7 @@ import os
 import re
 from typing import NamedTuple
 
-from desloppify_ts.languages.typescript.syntax.nodes import FUNCTIONS
+from desloppify_ts.languages.typescript.syntax.nodes import FUNCTIONS, node_key
 from desloppify_ts.languages.typescript.syntax.queries import definitions, descendants
 from desloppify_ts.languages.typescript.syntax.tree import (
     ParsedSource,
@@ -39,6 +39,7 @@ from .detector_core import (
     _find_opening_brace_line,
     _node_line,
     _parsed,
+    _tree_cyclomatic_complexity,
 )
 from .helpers import (
     _code_text,
@@ -53,6 +54,7 @@ class _Function(NamedTuple):
 
     ``line`` and ``end_line`` are 0-based; ``body`` is the text inside the
     body braces, or a concise arrow's expression (``block`` False).
+    ``complexity`` is the cyclomatic count from the syntax tree, None without one.
     """
 
     name: str
@@ -67,6 +69,7 @@ class _Function(NamedTuple):
     object_member: bool = False
     returns_promise: bool = False
     fills_contract: bool = False
+    complexity: int | None = None
 
 
 _LAST: list = [
@@ -89,7 +92,12 @@ def _functions(ctx) -> list[_Function]:
 
 def _functions_tree(parsed: ParsedSource) -> list[_Function]:
     found = []
-    for definition in definitions(parsed):
+    found_definitions = definitions(parsed)
+    # Each named function is measured on its own, so its branches do not also
+    # count toward the function around it. An anonymous callback is never
+    # reported, so its branches count toward the function it is written in.
+    separate = frozenset(node_key(d.function.node) for d in found_definitions)
+    for definition in found_definitions:
         info = definition.function
         body = info.body_node
         if body is None:
@@ -118,6 +126,7 @@ def _functions_tree(parsed: ParsedSource) -> list[_Function]:
                 object_member=definition.object_member,
                 returns_promise=quiet_async and _returns_promise(body, block),
                 fills_contract=quiet_async and _fills_contract(info.node),
+                complexity=_tree_cyclomatic_complexity(body, separate),
             )
         )
     return found
@@ -524,15 +533,22 @@ def _detect_error_no_throw(ctx, smell_counts: dict[str, list[dict]]) -> None:
             )
 
 
+def _cyclomatic_complexity(function: _Function) -> int | None:
+    """The syntax-tree count, else the regex count of the body text."""
+    if function.complexity is not None:
+        return function.complexity
+    if function.body is None:
+        return None
+    return _compute_ts_cyclomatic_complexity(function.body)
+
+
 def _detect_high_cyclomatic_complexity(
     ctx, smell_counts: dict[str, list[dict]]
 ) -> None:
     """Flag functions with cyclomatic complexity > 15."""
     for function in _functions(ctx):
-        if function.body is None:
-            continue
-        complexity = _compute_ts_cyclomatic_complexity(function.body)
-        if complexity > _HIGH_CYCLOMATIC_THRESHOLD:
+        complexity = _cyclomatic_complexity(function)
+        if complexity is not None and complexity > _HIGH_CYCLOMATIC_THRESHOLD:
             _emit(
                 smell_counts,
                 "high_cyclomatic_complexity",

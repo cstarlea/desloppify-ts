@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 
+from desloppify_ts.languages.typescript.syntax.nodes import FUNCTIONS, node_key
 from desloppify_ts.languages.typescript.syntax.scanner import scan_code
 from desloppify_ts.languages.typescript.syntax.tree import (
     ParsedSource,
@@ -52,16 +53,39 @@ _HANDLED_RE = re.compile(
 _FUNC_RE = re.compile(r"\bfunction\b\s*\*?\s*[\w(]")
 _ARROW_RE = re.compile(r"=>\s*\{")
 
+# Regex fallback for the cyclomatic count, used without a syntax tree. A
+# keyword after ``.`` is a property (``promise.catch(``, ``Symbol.for(``).
 _TS_BRANCH_PATTERNS = (
-    re.compile(r"\bif\s*\("),
-    re.compile(r"\belse\s+if\s*\("),
-    re.compile(r"\bcase\s+"),
-    re.compile(r"\bcatch\s*\("),
-    re.compile(r"\bfor\s*\("),
-    re.compile(r"\bwhile\s*\("),
+    re.compile(r"(?<![.$\w])if\s*\("),
+    re.compile(r"(?<![.$\w])case\s+"),
+    re.compile(r"(?<![.$\w])catch\s*[({]"),
+    re.compile(r"(?<![.$\w])for(?:\s+await)?\s*\("),
+    re.compile(r"(?<![.$\w])while\s*\("),
 )
 
-_OPERATOR_BRANCH_RE = re.compile(r"&&|\|\||\?(?!=)")
+# ``&&``, ``||`` and ``??`` (and their assignment forms) once each, and a
+# ternary's ``?``. Not ``?.``, and not the ``?`` of an optional parameter,
+# property or tuple element, which ``:``, ``,``, ``)`` or ``]`` follows.
+_OPERATOR_BRANCH_RE = re.compile(r"&&|\|\||\?\?|\?(?!\.(?!\d)|\s*[:,)\]])")
+
+_SHORT_CIRCUIT_OPERATORS = frozenset({"&&", "||", "??", "&&=", "||=", "??="})
+_SHORT_CIRCUIT_NODES = frozenset(
+    {"binary_expression", "augmented_assignment_expression"}
+)
+# ``else if`` is an if_statement inside an else_clause, ``for…of`` a
+# for_in_statement, and ``default:`` a switch_default, which is not a branch.
+_BRANCH_NODES = frozenset(
+    {
+        "if_statement",
+        "ternary_expression",
+        "switch_case",
+        "catch_clause",
+        "for_statement",
+        "for_in_statement",
+        "while_statement",
+        "do_statement",
+    }
+)
 
 _IF_START = re.compile(r"(?:else\s+)?if\s*\(")
 _SINGLE_EMPTY_IF = re.compile(r"(?:else\s+)?if\s*\([^)]*\)\s*\{\s*\}\s*$")
@@ -213,12 +237,42 @@ def _count_pattern_in_body(body: str, pattern: re.Pattern[str]) -> int:
 
 
 def _compute_ts_cyclomatic_complexity(body: str) -> int:
-    """Compute cyclomatic complexity for a TypeScript function body string."""
+    """Cyclomatic complexity of a function body string, without a syntax tree.
+
+    Functions nested in the body are counted with it, and a conditional
+    type's ``?`` reads as a ternary: the text does not tell them apart.
+    """
     stripped = _strip_ts_comments(body)
     complexity = 1
     for pattern in _TS_BRANCH_PATTERNS:
         complexity += len(pattern.findall(stripped))
     complexity += len(_OPERATOR_BRANCH_RE.findall(stripped))
+    return complexity
+
+
+def _tree_cyclomatic_complexity(body, separate: frozenset = frozenset()) -> int:
+    """Cyclomatic complexity of a function from its body node.
+
+    One for the function, plus one per ``if``, ternary, loop, ``case``,
+    ``catch`` and short-circuit operator. Optional chaining and type syntax
+    add nothing. ``separate`` holds the ``node_key`` of nested functions that
+    are measured on their own; their branches are left to them.
+    """
+    complexity = 1
+    stack = [body]
+    while stack:
+        node = stack.pop()
+        if node.type in _BRANCH_NODES:
+            complexity += 1
+        elif node.type in _SHORT_CIRCUIT_NODES:
+            operator = node.child_by_field_name("operator")
+            if operator is not None and operator.type in _SHORT_CIRCUIT_OPERATORS:
+                complexity += 1
+        stack.extend(
+            child
+            for child in node.named_children
+            if not (child.type in FUNCTIONS and node_key(child) in separate)
+        )
     return complexity
 
 
@@ -251,4 +305,5 @@ __all__ = [
     "_find_opening_brace_line",
     "_node_line",
     "_parsed",
+    "_tree_cyclomatic_complexity",
 ]
