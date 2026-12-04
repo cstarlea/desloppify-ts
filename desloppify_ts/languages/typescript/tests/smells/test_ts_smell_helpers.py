@@ -803,14 +803,18 @@ def test_nested_closures_after_an_apostrophe_comment():
     content = (
         "function outer() {\n"
         "  // the caller's job\n"
-        "  const a = () => {\n  };\n"
-        "  const b = function () {};\n"
-        "  const c = () => {\n  };\n"
+        "  rows.forEach((row) => {\n"
+        "    row.cells.forEach(function (cell) {\n"
+        "      cell.parts.forEach((part) => {\n"
+        "        part.marks.forEach((mark) => {});\n"
+        "      });\n"
+        "    });\n"
+        "  });\n"
         "  const function_ = 1;\n"
         "}\n"
     )
     assert _messages(_detect_nested_closures, content, "nested_closure") == [
-        (1, "outer() — 3 nested closures")
+        (1, "outer() — closures nested 4 deep (deepest at line 6)")
     ]
 
 
@@ -919,16 +923,18 @@ class TestFunctionShapeOnSyntaxTree:
         )
         assert found == [(1, "pick() — cyclomatic complexity 20")]
 
-    def test_nested_closures_are_counted_in_methods(self):
+    def test_nested_closures_are_measured_in_methods(self):
         content = (
             "class A {\n"
             "  run() {\n"
-            "    a(() => {});\n"
-            "    b(function () {});\n"
-            "    c(() => {});\n"
+            "    a(() => {\n"
+            "      b(function () {\n"
+            "        c(() => d(() => {}));\n"
+            "      });\n"
+            "    });\n"
             "  }\n"
             "}\n"
         )
         assert _messages(_detect_nested_closures, content, "nested_closure") == [
-            (2, "A.run() — 3 nested closures")
+            (2, "A.run() — closures nested 4 deep (deepest at line 5)")
         ]

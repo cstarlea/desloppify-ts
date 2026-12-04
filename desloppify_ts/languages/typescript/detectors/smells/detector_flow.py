@@ -15,10 +15,8 @@ from desloppify_ts.languages.typescript.syntax.tree import (
 )
 
 from .detector_core import (
-    _ARROW_RE,
     _ELSE_CONT,
     _ERROR_HANDLER_BASENAMES,
-    _FUNC_RE,
     _HANDLED_RE,
     _HIGH_CYCLOMATIC_THRESHOLD,
     _IF_START,
@@ -32,13 +30,14 @@ from .detector_core import (
     _SINGLE_EMPTY_ELSE_IF,
     _SINGLE_EMPTY_IF,
     _compute_ts_cyclomatic_complexity,
-    _count_pattern_in_body,
     _emit,
     _extract_function_body,
     _find_function_start,
     _find_opening_brace_line,
     _node_line,
     _parsed,
+    _text_closure_nesting,
+    _tree_closure_nesting,
     _tree_cyclomatic_complexity,
 )
 from .helpers import (
@@ -55,6 +54,8 @@ class _Function(NamedTuple):
     ``line`` and ``end_line`` are 0-based; ``body`` is the text inside the
     body braces, or a concise arrow's expression (``block`` False).
     ``complexity`` is the cyclomatic count from the syntax tree, None without one.
+    ``closure_depth`` is how deep the closures in it nest and ``deepest_line``
+    the 1-based line of the deepest one, both None without a syntax tree.
     """
 
     name: str
@@ -70,6 +71,8 @@ class _Function(NamedTuple):
     returns_promise: bool = False
     fills_contract: bool = False
     complexity: int | None = None
+    closure_depth: int | None = None
+    deepest_line: int | None = None
 
 
 _LAST: list = [
@@ -109,6 +112,7 @@ def _functions_tree(parsed: ParsedSource) -> list[_Function]:
             else (body.start_byte, body.end_byte)
         )
         quiet_async = info.is_async and not info.is_generator and not _awaits(body)
+        closure_depth, deepest = _tree_closure_nesting(body)
         found.append(
             _Function(
                 name=definition.name,
@@ -127,6 +131,8 @@ def _functions_tree(parsed: ParsedSource) -> list[_Function]:
                 returns_promise=quiet_async and _returns_promise(body, block),
                 fills_contract=quiet_async and _fills_contract(info.node),
                 complexity=_tree_cyclomatic_complexity(body, separate),
+                closure_depth=closure_depth,
+                deepest_line=None if deepest is None else parsed.line(deepest),
             )
         )
     return found
@@ -574,25 +580,46 @@ def _detect_monster_functions(ctx, smell_counts: dict[str, list[dict]]) -> None:
             )
 
 
+def _closure_nesting(ctx, function: _Function) -> tuple[int, int | None]:
+    """``(depth, 1-based line of the deepest closure)``: from the syntax tree,
+    else from the brackets of the body text."""
+    if function.closure_depth is not None:
+        return function.closure_depth, function.deepest_line
+    if function.body is None:
+        return 0, None
+    depth, body_line = _text_closure_nesting(function.body)
+    if depth < _NESTED_CLOSURE_THRESHOLD:
+        return depth, None
+    following = "\n".join(ctx.lines[function.line :])
+    body_start = following.find(function.body)
+    if body_start == -1:
+        return depth, None
+    return depth, function.line + following.count("\n", 0, body_start) + body_line + 1
+
+
 def _detect_nested_closures(ctx, smell_counts: dict[str, list[dict]]) -> None:
-    """Find functions with many nested closure definitions."""
+    """Find functions whose closures nest 4 or more deep: a function inside
+    a function inside a function inside a function, inside the one reported.
+
+    A function inside a reported one is not reported again.
+    """
+    reported_end = -1
     for function in _functions(ctx):
-        if function.body is None:
+        if function.end_line is not None and function.end_line <= reported_end:
             continue
-        closure_count = _count_pattern_in_body(
-            function.body, _FUNC_RE
-        ) + _count_pattern_in_body(
-            function.body,
-            _ARROW_RE,
+        depth, deepest_line = _closure_nesting(ctx, function)
+        if depth < _NESTED_CLOSURE_THRESHOLD:
+            continue
+        if function.end_line is not None:
+            reported_end = function.end_line
+        where = "" if deepest_line is None else f" (deepest at line {deepest_line})"
+        _emit(
+            smell_counts,
+            "nested_closure",
+            ctx,
+            function.line + 1,
+            f"{function.name}() — closures nested {depth} deep{where}",
         )
-        if closure_count >= _NESTED_CLOSURE_THRESHOLD:
-            _emit(
-                smell_counts,
-                "nested_closure",
-                ctx,
-                function.line + 1,
-                f"{function.name}() — {closure_count} nested closures",
-            )
 
 
 def _detect_stub_functions(ctx, smell_counts: dict[str, list[dict]]) -> None:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from desloppify_ts.languages.typescript.syntax.nodes import FUNCTIONS, node_key
+from desloppify_ts.languages.typescript.syntax.nodes import FUNCTIONS, node_key, same
 from desloppify_ts.languages.typescript.syntax.scanner import scan_code
 from desloppify_ts.languages.typescript.syntax.tree import (
     ParsedSource,
@@ -20,7 +20,7 @@ from .helpers import (
 
 _MONSTER_FUNCTION_LOC = 150
 _HIGH_CYCLOMATIC_THRESHOLD = 15
-_NESTED_CLOSURE_THRESHOLD = 3
+_NESTED_CLOSURE_THRESHOLD = 4
 _CATCH_DEFAULT_FIELD_THRESHOLD = 2
 _SWITCH_CASE_MINIMUM = 2
 
@@ -50,8 +50,38 @@ _HANDLED_RE = re.compile(
     r"|\bcapture(?:Exception|Error)\s*\("
 )
 
-_FUNC_RE = re.compile(r"\bfunction\b\s*\*?\s*[\w(]")
-_ARROW_RE = re.compile(r"=>\s*\{")
+# Functions that are not one more level of nesting to keep in mind: they run
+# where they are written (an IIFE, a ``new Promise`` executor), are the next
+# stage of the function around them (returned, or a concise arrow's body:
+# currying, a factory's product, an effect's cleanup), or are test structure
+# (``describe`` / ``it`` blocks and their hooks).
+_CLOSURE_WRAPPERS = frozenset(
+    {
+        "parenthesized_expression",
+        "as_expression",
+        "satisfies_expression",
+        "non_null_expression",
+    }
+)
+_TEST_BLOCKS = frozenset(
+    {"describe", "it", "test", "beforeEach", "afterEach", "beforeAll", "afterAll"}
+)
+
+# Regex fallback for the closure depth, used without a syntax tree.
+_FUNCTION_KEYWORD_RE = re.compile(r"(?<![.$\w])function\b")
+_BLOCK_KEYWORDS = frozenset({"if", "for", "while", "switch", "catch", "with", "await"})
+_WORD_BEFORE_RE = re.compile(r"[\w$]+\s*$")
+_ASYNC_BEFORE_RE = re.compile(r"(?<![.$\w])async\s*$")
+_STAGE_BEFORE_RE = re.compile(r"(?:(?<![.$\w])return|=>)\s*$")
+_EXECUTOR_BEFORE_RE = re.compile(r"(?<![.$\w])new\s+Promise\s*(?:<[^()]*>)?\s*\(\s*$")
+_TEST_BLOCK_BEFORE_RE = re.compile(
+    r"(?<![.$\w])(?:{})(?:\s*\.\s*\w+)*(?:\s*\([^()]*\))?\s*\(\s*,?\s*$".format(
+        "|".join(sorted(_TEST_BLOCKS))
+    )
+)
+_CALLED_AFTER_RE = re.compile(r"\s*\)\s*\(")
+_OPENERS = {"(": ")", "[": "]", "{": "}"}
+_CLOSERS = frozenset(_OPENERS.values())
 
 # Regex fallback for the cyclomatic count, used without a syntax tree. A
 # keyword after ``.`` is a property (``promise.catch(``, ``Symbol.for(``).
@@ -231,9 +261,202 @@ def _extract_function_body(
     return content[body_start + 1 : body_end]
 
 
-def _count_pattern_in_body(body: str, pattern: re.Pattern[str]) -> int:
-    """Count regex matches in body that are not inside string literals."""
-    return len(pattern.findall(_code_text(body)))
+def _adds_closure_level(node) -> bool:
+    """Whether a function written inside another is one more level of nesting."""
+    if node.type == "class_static_block":
+        return False
+    inner, parent = node, node.parent
+    while parent is not None and parent.type in _CLOSURE_WRAPPERS:
+        inner, parent = parent, parent.parent
+    if parent is None:
+        return True
+    if parent.type == "return_statement":
+        return False
+    if parent.type == "arrow_function":
+        return not same(parent.child_by_field_name("body"), inner)
+    if parent.type == "call_expression":
+        return not same(parent.child_by_field_name("function"), inner)
+    if parent.type != "arguments" or parent.parent is None:
+        return True
+    call = parent.parent
+    if call.type == "new_expression":
+        constructor = call.child_by_field_name("constructor")
+        return constructor is None or constructor.text != b"Promise"
+    return _callee_root(call.child_by_field_name("function")) not in _TEST_BLOCKS
+
+
+def _callee_root(callee) -> str | None:
+    """``it`` for ``it(``, ``it.only(`` and ``it.each(rows)(``."""
+    while callee is not None:
+        if callee.type == "identifier":
+            return callee.text.decode("utf-8", "replace")
+        field = {"member_expression": "object", "call_expression": "function"}.get(
+            callee.type
+        )
+        if field is None:
+            return None
+        callee = callee.child_by_field_name(field)
+    return None
+
+
+def _tree_closure_nesting(body) -> tuple[int, object | None]:
+    """``(depth, deepest function node)`` of the closures in a function body.
+
+    The depth is the longest chain of functions written one inside the
+    other, whether their bodies are blocks or expressions; functions side by
+    side do not add up. The node is the first function at that depth.
+    """
+    depth, deepest = 0, None
+    stack = [(body, 0)]
+    while stack:
+        node, level = stack.pop()
+        if node.type in FUNCTIONS and _adds_closure_level(node):
+            level += 1
+            if level > depth:
+                depth, deepest = level, node
+        stack.extend((child, level) for child in reversed(node.named_children))
+    return depth, deepest
+
+
+def _matching_brackets(code: str) -> dict[int, int]:
+    """Each bracket's partner, both ways, by offset."""
+    pairs: dict[int, int] = {}
+    stack: list[int] = []
+    for index, char in enumerate(code):
+        if char in _OPENERS:
+            stack.append(index)
+        elif char in _CLOSERS and stack and _OPENERS[code[stack[-1]]] == char:
+            start = stack.pop()
+            pairs[start] = index
+            pairs[index] = start
+    return pairs
+
+
+def _function_start(code: str, index: int) -> int:
+    """``index``, or where the ``async`` before it starts."""
+    match = _ASYNC_BEFORE_RE.search(code, 0, index)
+    return match.start() if match else index
+
+
+def _arrow_start(code: str, arrow: int, pairs: dict[int, int]) -> int:
+    """Where the arrow function whose ``=>`` is at ``arrow`` starts."""
+    end = len(code[:arrow].rstrip())
+    if end and code[end - 1] == ")":
+        start = pairs.get(end - 1, end - 1)
+    else:
+        word = _WORD_BEFORE_RE.search(code, 0, end)
+        start = word.start() if word else end
+    return _function_start(code, start)
+
+
+def _text_adds_closure_level(
+    code: str, start: int, brace: int | None, pairs: dict[int, int]
+) -> bool:
+    """``_adds_closure_level`` for the function starting at ``start``, from the
+    text before it and, for an IIFE, after the block that ``brace`` opens."""
+    before = code[:start]
+    if (
+        _STAGE_BEFORE_RE.search(before)
+        or _EXECUTOR_BEFORE_RE.search(before)
+        or _TEST_BLOCK_BEFORE_RE.search(before)
+    ):
+        return False
+    end = pairs.get(brace) if brace is not None else None
+    return not (
+        end is not None
+        and before.rstrip().endswith("(")
+        and _CALLED_AFTER_RE.match(code, end + 1)
+    )
+
+
+def _is_method_brace(code: str, brace: int, pairs: dict[int, int]) -> bool:
+    """Whether ``{`` follows ``name(…)``, as a method's body does (not ``if (…)``)."""
+    close = len(code[:brace].rstrip()) - 1
+    if close < 0 or code[close] != ")" or close not in pairs:
+        return False
+    word = _WORD_BEFORE_RE.search(code, 0, pairs[close])
+    return word is not None and word.group().strip() not in _BLOCK_KEYWORDS
+
+
+def _is_assignment(body: str, index: int) -> bool:
+    """A lone ``=``: not part of ``==``, ``=>``, ``<=``, ``>=`` or ``!=``, and
+    not a JSX attribute's (``key={id}``, ``name="x"``)."""
+    return (
+        body[index] == "="
+        and body[index + 1 : index + 2] not in ("=", ">", "{", '"', "'")
+        and body[index - 1 : index] not in ("=", "<", ">", "!")
+    )
+
+
+def _text_closure_nesting(body: str) -> tuple[int, int]:
+    """``(depth, 0-based body line of the deepest closure)`` without a syntax tree.
+
+    Brackets are tracked through the body text. A ``{`` opens a function
+    when it follows ``function …(…)``, ``=>`` or a method's ``name(…)``; an
+    arrow with an expression body lasts to the ``,``, ``;``, ``=`` or closing
+    bracket that ends the expression. The functions ``_adds_closure_level``
+    leaves out are recognised by the text before them.
+
+    Limits: a function or method with a return type, and a method with type
+    parameters, is not seen; a function type (``() => void``) reads as an
+    arrow function; an IIFE with an expression body, a returned function in
+    parentheses and an ``x => y = z`` body are off by one level.
+    """
+    code = _code_text(body)
+    pairs = _matching_brackets(code)
+    function_braces: dict[int, bool] = {}
+    for match in _FUNCTION_KEYWORD_RE.finditer(code):
+        close = pairs.get(code.find("(", match.end()))
+        if close is None:
+            continue
+        brace = close + 1
+        while brace < len(code) and code[brace].isspace():
+            brace += 1
+        if code[brace : brace + 1] == "{":
+            function_braces[brace] = _text_adds_closure_level(
+                code, _function_start(code, match.start()), brace, pairs
+            )
+
+    depth, deepest, level = 0, 0, 0
+    # Open brackets and expression-bodied arrows ("=>"), with whether each
+    # is a level.
+    stack: list[tuple[str, bool]] = []
+    index = 0
+    while index < len(code):
+        char = code[index]
+        opened = None
+        if code.startswith("=>", index):
+            start = _arrow_start(code, index, pairs)
+            body_start = index + 2
+            while body_start < len(code) and code[body_start].isspace():
+                body_start += 1
+            if code[body_start : body_start + 1] == "{":
+                function_braces.setdefault(
+                    body_start,
+                    _text_adds_closure_level(code, start, body_start, pairs),
+                )
+            else:
+                opened = ("=>", _text_adds_closure_level(code, start, None, pairs))
+            index += 1
+        elif char == "{":
+            counts = function_braces.get(index)
+            if counts is None:
+                counts = _is_method_brace(code, index, pairs)
+            opened = (char, counts)
+        elif char in _OPENERS:
+            opened = (char, False)
+        elif char in _CLOSERS or char in ",;" or _is_assignment(body, index):
+            while stack and stack[-1][0] == "=>":
+                level -= stack.pop()[1]
+            if char in _CLOSERS and stack:
+                level -= stack.pop()[1]
+        if opened is not None:
+            stack.append(opened)
+            level += opened[1]
+            if level > depth:
+                depth, deepest = level, code.count("\n", 0, index)
+        index += 1
+    return depth, deepest
 
 
 def _compute_ts_cyclomatic_complexity(body: str) -> int:
@@ -277,11 +500,9 @@ def _tree_cyclomatic_complexity(body, separate: frozenset = frozenset()) -> int:
 
 
 __all__ = [
-    "_ARROW_RE",
     "_CATCH_DEFAULT_FIELD_THRESHOLD",
     "_ELSE_CONT",
     "_ERROR_HANDLER_BASENAMES",
-    "_FUNC_RE",
     "_HANDLED_RE",
     "_HIGH_CYCLOMATIC_THRESHOLD",
     "_IF_START",
@@ -297,7 +518,6 @@ __all__ = [
     "_SINGLE_EMPTY_ELSE_IF",
     "_SINGLE_EMPTY_IF",
     "_SWITCH_CASE_MINIMUM",
-    "_count_pattern_in_body",
     "_compute_ts_cyclomatic_complexity",
     "_emit",
     "_extract_function_body",
@@ -305,5 +525,7 @@ __all__ = [
     "_find_opening_brace_line",
     "_node_line",
     "_parsed",
+    "_text_closure_nesting",
+    "_tree_closure_nesting",
     "_tree_cyclomatic_complexity",
 ]
