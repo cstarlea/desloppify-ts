@@ -15,7 +15,7 @@ def _unused_issue(fid: str) -> dict:
         "suppressed": False,
         "detector": "unused",
         "file": f"src/{fid.replace('::', '_')}.py",
-        "detail": {},
+        "detail": {"category": "imports"},
     }
 
 
@@ -43,16 +43,16 @@ def test_sync_issue_clusters_creates_auto_cluster_and_overrides() -> None:
     )
 
     assert changes == 1
-    assert active_auto_keys == {"auto::unused"}
+    assert active_auto_keys == {"auto::unused::unused-imports"}
 
-    assert "auto/unused" in clusters
-    cluster = clusters["auto/unused"]
+    assert "auto/unused-imports" in clusters
+    cluster = clusters["auto/unused-imports"]
     assert cluster["auto"] is True
-    assert cluster["cluster_key"] == "auto::unused"
+    assert cluster["cluster_key"] == "auto::unused::unused-imports"
     assert set(cluster["issue_ids"]) == {"unused::a", "unused::b"}
 
-    assert plan["overrides"]["unused::a"]["cluster"] == "auto/unused"
-    assert plan["overrides"]["unused::b"]["cluster"] == "auto/unused"
+    assert plan["overrides"]["unused::a"]["cluster"] == "auto/unused-imports"
+    assert plan["overrides"]["unused::b"]["cluster"] == "auto/unused-imports"
 
 
 def test_sync_issue_clusters_respects_user_modified_clusters() -> None:
@@ -60,7 +60,7 @@ def test_sync_issue_clusters_respects_user_modified_clusters() -> None:
         "overrides": {
             "unused::a": {
                 "issue_id": "unused::a",
-                "cluster": "auto/unused",
+                "cluster": "auto/unused-imports",
                 "created_at": "old",
                 "updated_at": "old",
             }
@@ -71,19 +71,19 @@ def test_sync_issue_clusters_respects_user_modified_clusters() -> None:
         "unused::b": _unused_issue("unused::b"),
     }
     clusters = {
-        "auto/unused": {
-            "name": "auto/unused",
+        "auto/unused-imports": {
+            "name": "auto/unused-imports",
             "description": "custom desc",
             "issue_ids": ["unused::a"],
             "created_at": "old",
             "updated_at": "old",
             "auto": True,
-            "cluster_key": "auto::unused",
+            "cluster_key": "auto::unused::unused-imports",
             "action": "custom action",
             "user_modified": True,
         }
     }
-    existing_by_key = {"auto::unused": "auto/unused"}
+    existing_by_key = {"auto::unused::unused-imports": "auto/unused-imports"}
     active_auto_keys: set[str] = set()
 
     changes = sync_mod.sync_issue_clusters(
@@ -96,9 +96,9 @@ def test_sync_issue_clusters_respects_user_modified_clusters() -> None:
     )
 
     assert changes == 1
-    assert clusters["auto/unused"]["issue_ids"] == ["unused::a", "unused::b"]
-    assert clusters["auto/unused"]["description"] == "custom desc"
-    assert plan["overrides"]["unused::b"]["cluster"] == "auto/unused"
+    assert clusters["auto/unused-imports"]["issue_ids"] == ["unused::a", "unused::b"]
+    assert clusters["auto/unused-imports"]["description"] == "custom desc"
+    assert plan["overrides"]["unused::b"]["cluster"] == "auto/unused-imports"
 
 
 def test_sync_subjective_clusters_creates_optional_under_target_cluster() -> None:

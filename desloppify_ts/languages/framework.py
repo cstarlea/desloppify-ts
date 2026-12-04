@@ -6,6 +6,9 @@ Use this module from app/engine layers instead of importing
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from typing import Any
+
 from desloppify_ts.languages._framework.base.types import (
     DetectorCoverageRecord,
     DetectorCoverageStatus,
@@ -48,6 +51,27 @@ def get_lang(name: str) -> LangConfig:
             f"Unknown language: {name!r}. desloppify-ts only supports {DEFAULT_LANG!r}."
         )
     return default_lang()
+
+
+def fixer_for_issue(issue: Mapping[str, Any]) -> str | None:
+    """Name of the fixer that handles this finding, or None.
+
+    A finding is auto-fixable only when a registered fixer selects it (see
+    ``FixerConfig.detail_match``); unsafe fixers are never suggested.
+    """
+    try:
+        fixers = get_lang(str(issue.get("lang") or DEFAULT_LANG)).fixers
+    except (ImportError, ValueError):
+        return None
+    for name, fixer in fixers.items():
+        if not fixer.unsafe and fixer.handles(issue):
+            return name
+    return None
+
+
+def autofix_command(fixer: str) -> str:
+    """The command suggested for running one fixer."""
+    return f"desloppify-ts autofix {fixer} --dry-run"
 
 
 def get_lang_hook(lang_name: str | None, hook_name: str) -> object | None:
@@ -160,6 +184,8 @@ def clear_review_phase_prefetch(lang) -> None:
 
 __all__ = [
     "DEFAULT_LANG",
+    "autofix_command",
+    "fixer_for_issue",
     "LangConfig",
     "LangRun",
     "LangRunOverrides",

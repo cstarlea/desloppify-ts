@@ -20,6 +20,7 @@ from desloppify_ts.engine._work_queue.helpers import (
     is_auto_fix_item,
     workflow_stage_name,
 )
+from desloppify_ts.languages.framework import fixer_for_issue
 
 from .render_scoring import render_item_explain as _render_item_explain_impl
 from .render_scoring import render_score_impact as _render_score_impact_impl
@@ -251,11 +252,14 @@ def _render_auto_fix_batch_hint(item: dict, issues_scoped: dict) -> None:
     auto_fix_command = item.get("primary_command")
     if not is_auto_fix_item(item) or not is_auto_fix_command(auto_fix_command):
         return
-    detector_name = item.get("detector", "")
+    # Count what the offered fixer would handle, not the whole detector.
+    fixer = fixer_for_issue(item)
+    if fixer is None:
+        return
     similar_count = sum(
         1
         for issue in issues_scoped.values()
-        if issue.get("detector") == detector_name and issue["status"] == "open"
+        if issue["status"] == "open" and fixer_for_issue(issue) == fixer
     )
     if similar_count <= 1:
         return

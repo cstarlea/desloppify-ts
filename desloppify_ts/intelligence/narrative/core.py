@@ -5,7 +5,10 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from desloppify_ts.intelligence.narrative.action_engine import compute_actions
+from desloppify_ts.intelligence.narrative.action_engine import (
+    compute_actions,
+    open_by_fixer,
+)
 from desloppify_ts.intelligence.narrative.action_models import (
     ActionContext,
 )
@@ -89,6 +92,7 @@ def compute_narrative(
     issues = _scoped_issues(state)
 
     by_detector = _count_open_by_detector(issues)
+    by_fixer = open_by_fixer(issues)
     badge = _compute_badge_status()
 
     phase = detect_phase(history, strict_score)
@@ -103,10 +107,11 @@ def compute_narrative(
         debt=debt,
         lang=lang,
         clusters=clusters,
+        by_fixer=by_fixer,
     )
     actions = [dict(action) for action in compute_actions(action_context)]
     strategy = compute_strategy(issues, by_detector, actions, phase, lang)
-    tools = dict(compute_tools(by_detector, state, lang, badge))
+    tools = dict(compute_tools(by_detector, by_fixer, badge))
     primary_action = _compute_primary_action(actions)
     why_now = _compute_why_now(phase, strategy, primary_action)
     verification_step = _compute_verification_step(command)

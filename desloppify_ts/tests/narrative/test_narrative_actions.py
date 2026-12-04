@@ -9,11 +9,9 @@ from __future__ import annotations
 import pytest
 
 from desloppify_ts.intelligence.narrative.action_engine import (
-    _fixer_has_applicable_issues,
-)
-from desloppify_ts.intelligence.narrative.action_engine import (
     compute_actions as _compute_actions,
 )
+from desloppify_ts.intelligence.narrative.action_engine import open_by_fixer
 from desloppify_ts.intelligence.narrative.action_models import ActionContext
 from desloppify_ts.intelligence.narrative.action_tools import (
     compute_tools as _compute_tools,
@@ -119,58 +117,66 @@ class TestComputeActions:
             assert "show review" in review_actions[0]["command"]
 
 
-class TestFixerHasApplicableIssues:
-    """Unit tests for _fixer_has_applicable_issues."""
+def _finding(detector: str, name: str, status: str = "open", **detail) -> dict:
+    return {
+        "status": status,
+        "detector": detector,
+        "file": f"src/{name}.ts",
+        "lang": "typescript",
+        "detail": detail,
+    }
 
-    def test_non_smells_detector_always_applicable(self):
-        assert _fixer_has_applicable_issues({}, "unused", "unused-imports") is True
-        assert _fixer_has_applicable_issues({}, "logs", "debug-logs") is True
 
-    def test_smells_with_matching_issue_is_applicable(self):
-        state = {
-            "issues": {
-                "smells::server.ts::dead_useeffect": {
-                    "status": "open",
-                    "detector": "smells",
-                    "detail": {"smell_id": "dead_useeffect"},
-                }
-            }
+class TestOpenByFixer:
+    """Findings are counted under the fixer that handles them."""
+
+    def test_counts_only_what_each_fixer_handles(self):
+        issues = {
+            "s1": _finding("smells", "widget", smell_id="dead_useeffect"),
+            "s2": _finding("smells", "panel", smell_id="dead_useeffect"),
+            "s3": _finding("smells", "gadget", smell_id="empty_if_chain"),
+            "s4": _finding("smells", "config", smell_id="hardcoded_url"),
+            "u1": _finding("unused", "alpha", category="imports"),
+            "u2": _finding("unused", "beta", category="params"),
+            "l1": _finding("logs", "gamma", count=2),
         }
-        assert _fixer_has_applicable_issues(state, "smells", "dead-useeffect") is True
-
-    def test_smells_with_no_matching_issue_is_not_applicable(self):
-        state = {
-            "issues": {
-                "smells::server.ts::debug_tag": {
-                    "status": "open",
-                    "detector": "smells",
-                    "detail": {"smell_id": "debug_tag"},
-                }
-            }
+        assert open_by_fixer(issues) == {
+            "smells": {"dead-useeffect": 2, "empty-if-chain": 1},
+            "unused": {"unused-imports": 1, "unused-params": 1},
+            "logs": {"debug-logs": 1},
         }
-        assert _fixer_has_applicable_issues(state, "smells", "dead-useeffect") is False
 
-    def test_smells_resolved_issue_not_counted(self):
-        state = {
-            "issues": {
-                "smells::server.ts::dead_useeffect": {
-                    "status": "fixed",
-                    "detector": "smells",
-                    "detail": {"smell_id": "dead_useeffect"},
-                }
-            }
+    def test_skips_resolved_and_suppressed(self):
+        issues = {
+            "s1": _finding("smells", "widget", "fixed", smell_id="dead_useeffect"),
+            "s2": {
+                **_finding("smells", "panel", smell_id="dead_useeffect"),
+                "suppressed": True,
+            },
         }
-        assert _fixer_has_applicable_issues(state, "smells", "dead-useeffect") is False
+        assert open_by_fixer(issues) == {}
 
-    def test_smells_empty_issues_not_applicable(self, empty_state):
-        assert (
-            _fixer_has_applicable_issues(empty_state, "smells", "dead-useeffect")
-            is False
+    def test_actions_split_a_detector_by_fixer(self, empty_state):
+        state = dict(empty_state)
+        state["work_items"] = {
+            "s1": _finding("smells", "widget", smell_id="dead_useeffect"),
+            "s2": _finding("smells", "config", smell_id="hardcoded_url"),
+            "s3": _finding("smells", "client", smell_id="hardcoded_url"),
+        }
+        result = _compute_actions(
+            ActionContext(
+                by_detector={"smells": 3},
+                dimension_scores={},
+                state=state,
+                debt={},
+                lang="typescript",
+            )
         )
-        assert (
-            _fixer_has_applicable_issues(empty_state, "smells", "empty-if-chain")
-            is False
-        )
+        smells = {a["type"]: a for a in result if a.get("detector") == "smells"}
+        assert smells["auto_fix"]["count"] == 1
+        assert "dead-useeffect" in smells["auto_fix"]["command"]
+        assert smells["manual_fix"]["count"] == 2
+        assert "autofix" not in smells["manual_fix"]["command"]
 
 
 class TestSmellsActionWithNoReact:
@@ -252,37 +258,42 @@ class TestSmellsActionWithNoReact:
 
 class TestComputeTools:
     def test_empty(self):
-        result = _compute_tools({}, {}, "typescript", {})
+        result = _compute_tools({}, {}, {})
         assert "fixers" in result
         assert "move" in result
         assert "plan" in result
 
-    def test_fixers_only_when_open(self):
-        result = _compute_tools({"smells": 5}, {}, "typescript", {})
-        assert [f["name"] for f in result["fixers"]] == [
-            "dead-useeffect",
-            "empty-if-chain",
+    def test_fixers_only_for_findings_they_handle(self):
+        result = _compute_tools({"smells": 5}, {"smells": {"empty-if-chain": 2}}, {})
+        assert result["fixers"] == [
+            {
+                "name": "empty-if-chain",
+                "detector": "smells",
+                "open_count": 2,
+                "command": "desloppify-ts autofix empty-if-chain --dry-run",
+            }
         ]
 
-    def test_unsafe_fixers_not_offered(self):
-        result = _compute_tools({"unused": 5, "logs": 2}, {}, "typescript", {})
-        # Only fixers whose detectors have open issues are offered.
-        assert [f["name"] for f in result["fixers"]] == [
-            "unused-imports",
-            "unused-vars",
-            "unused-params",
-            "debug-logs",
+    def test_fixers_list_the_largest_first(self):
+        by_fixer = {
+            "unused": {"unused-vars": 1, "unused-imports": 4},
+            "logs": {"debug-logs": 2},
+        }
+        result = _compute_tools({"unused": 5, "logs": 2}, by_fixer, {})
+        assert [(f["name"], f["open_count"]) for f in result["fixers"]] == [
+            ("unused-imports", 4),
+            ("unused-vars", 1),
+            ("debug-logs", 2),
         ]
 
-    def test_no_fixers_for_python(self):
-        state = {"lang_capabilities": {"python": {"fixers": []}}}
-        result = _compute_tools({"unused": 5}, state, "python", {})
+    def test_no_fixers_without_fixable_findings(self):
+        result = _compute_tools({"unused": 5}, {}, {})
         assert result["fixers"] == []
 
     def test_move_relevant_with_coupling(self):
-        result = _compute_tools({"coupling": 3}, {}, "typescript", {})
+        result = _compute_tools({"coupling": 3}, {}, {})
         assert result["move"]["relevant"] is True
 
     def test_move_not_relevant_empty(self):
-        result = _compute_tools({}, {}, "typescript", {})
+        result = _compute_tools({}, {}, {})
         assert result["move"]["relevant"] is False

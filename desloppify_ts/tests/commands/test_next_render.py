@@ -354,14 +354,27 @@ def test_render_auto_fix_batch_hint(monkeypatch, capsys) -> None:
     monkeypatch.setattr(render_mod, "read_code_snippet", lambda *a, **k: None)
     monkeypatch.setattr(render_mod, "colorize", lambda t, _s: t)
 
+    def unused(category: str, status: str = "open") -> dict:
+        return {
+            "detector": "unused",
+            "status": status,
+            "detail": {"category": category},
+        }
+
     item = _issue_item(
-        primary_command="desloppify-ts autofix unused_import --dry-run",
-        detector="unused_import",
+        primary_command="desloppify-ts autofix unused-imports --dry-run",
+        detector="unused",
+        detail={"category": "imports"},
+        action_type="auto_fix",
     )
+    # The count is what `autofix unused-imports` handles: open unused imports.
     issues_scoped = {
-        "unused_import::a.py::x": {"detector": "unused_import", "status": "open"},
-        "unused_import::b.py::y": {"detector": "unused_import", "status": "open"},
-        "unused_import::c.py::z": {"detector": "unused_import", "status": "open"},
+        "unused::a.ts::x:1": unused("imports"),
+        "unused::b.ts::y:1": unused("imports"),
+        "unused::c.ts::z:1": unused("imports"),
+        "unused::d.ts::v:1": unused("vars"),
+        "unused::e.ts::p:1": unused("params"),
+        "unused::f.ts::w:1": unused("imports", status="fixed"),
     }
     render_mod.render_terminal_items(
         [item],

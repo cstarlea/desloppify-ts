@@ -68,7 +68,6 @@ def detector_tools() -> dict[str, dict[str, Any]]:
     result = {}
     for detector_name, detector_meta in DETECTORS.items():
         entry: dict[str, Any] = {
-            "fixers": list(detector_meta.fixers),
             "action_type": detector_meta.action_type,
         }
         if detector_meta.tool:
