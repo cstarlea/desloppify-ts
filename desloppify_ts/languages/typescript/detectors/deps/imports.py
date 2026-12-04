@@ -229,7 +229,8 @@ def _walk(root, out: list[ImportRef]) -> None:
 
 
 def _parser():
-    """The tsx parser, or None when tree-sitter or the grammar is unavailable."""
+    """This thread's tsx parser, or None when tree-sitter or the grammar is
+    unavailable."""
     from desloppify_ts.languages.typescript.syntax.tree import get_parser
 
     return get_parser("tsx")
@@ -327,17 +328,20 @@ class ImportExtractor:
     """Extract imports from files, using tree-sitter when it is available."""
 
     def __init__(self) -> None:
-        self._parser = _parser()
+        # Only whether there is a parser: an extractor may be used on another
+        # thread, and a parser belongs to the thread that asked for it.
+        self._treesitter = _parser() is not None
 
     @property
     def uses_treesitter(self) -> bool:
-        return self._parser is not None
+        return self._treesitter
 
     def extract_text(self, text: str) -> list[ImportRef]:
         """Imports in source *text* (no file, no parse cache)."""
-        if self._parser is not None:
+        parser = _parser() if self._treesitter else None
+        if parser is not None:
             refs: list[ImportRef] = []
-            _walk(self._parser.parse(text.encode("utf-8")).root_node, refs)
+            _walk(parser.parse(text.encode("utf-8")).root_node, refs)
             return refs
         return extract_imports_regex(text)
 
@@ -351,7 +355,7 @@ class ImportExtractor:
                 return []
         if is_sfc(filepath):
             return self._component_imports(filepath)
-        if self._parser is not None:
+        if self._treesitter:
             refs = extract_imports_treesitter(filepath)
             if refs is not None:
                 return refs
@@ -369,9 +373,7 @@ class ImportExtractor:
         refs = [
             ImportRef(block.src, SIDE_EFFECT) for block in component.blocks if block.src
         ]
-        found = (
-            extract_imports_treesitter(filepath) if self._parser is not None else None
-        )
+        found = extract_imports_treesitter(filepath) if self._treesitter else None
         refs.extend(
             found if found is not None else extract_imports_regex(component.view)
         )
