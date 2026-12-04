@@ -203,6 +203,12 @@ def _add_update_skill_parser(sub) -> None:
         help="Agent interface (amp, claude, codex, cursor, copilot, windsurf, gemini, hermes, droid, opencode, qwen, rovodev). "
         "Auto-detected on updates if omitted.",
     )
+    p.add_argument(
+        "--remove-upstream",
+        action="store_true",
+        help="Also remove the skill that upstream `desloppify` installed "
+        "(its skill files, and its marked section in shared files such as AGENTS.md)",
+    )
 
 
 def _add_setup_parser(sub) -> None:
@@ -220,4 +226,10 @@ def _add_setup_parser(sub) -> None:
         "--grammars",
         action="store_true",
         help="Check the tree-sitter grammars load, downloading missing ones, instead of installing skills",
+    )
+    p.add_argument(
+        "--remove-upstream",
+        action="store_true",
+        help="Also remove the skill that upstream `desloppify` installed "
+        "(its skill files, and its marked section in shared files such as AGENTS.md)",
     )
