@@ -211,12 +211,13 @@ def test_remove_keeps_the_fork_section_and_repeated_frontmatter_goes(dirs) -> No
     # Upstream re-added its frontmatter on every update of a shared file.
     _write(agents, "# Rules\n\n" + UPSTREAM_FRONTMATTER + "\n" + UPSTREAM_SKILL)
     _update_skill("windsurf")
-    with_both = agents.read_bytes()
+    # update-skill writes in text mode, so on Windows the file is CRLF by now.
+    with_both = agents.read_bytes().replace(b"\r\n", b"\n")
     assert b"<!-- desloppify-ts-begin -->" in with_both
 
     upstream_mod.report_upstream_skill(remove=True)
 
-    rest = agents.read_bytes()
+    rest = agents.read_bytes().replace(b"\r\n", b"\n")
     assert b"desloppify-begin" not in rest
     assert b"name: desloppify\n" not in rest
     assert rest.startswith(b"# Rules\n\n")
