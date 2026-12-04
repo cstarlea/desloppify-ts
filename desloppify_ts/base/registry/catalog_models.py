@@ -72,9 +72,11 @@ class DetectorMeta:
     name: str
     display: str  # Human-readable for terminal display
     dimension: str  # Scoring dimension name
-    action_type: str  # "auto_fix" | "refactor" | "reorganize" | "manual_fix"
+    # "auto_fix" | "refactor" | "reorganize" | "manual_fix". "auto_fix" says
+    # fixers exist for the detector; whether one handles a given finding is
+    # ``languages.framework.fixer_for_issue``'s answer, from the fixer registry.
+    action_type: str
     guidance: str  # Narrative coaching text
-    fixers: tuple[str, ...] = ()
     tool: str = ""  # "move" or empty
     structural: bool = False  # Merges under "structural" in display
     needs_judgment: bool = False  # Issues need LLM design judgment (vs clear-cut fixes)

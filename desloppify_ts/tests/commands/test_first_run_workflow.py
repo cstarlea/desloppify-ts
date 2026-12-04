@@ -336,7 +336,7 @@ def test_queue_count_agrees_across_status_next_plan_and_scan(monkeypatch, capsys
 
     # `plan resolve` purges the item, focuses its cluster and saves the plan.
     _resolve_fixed(state, plan, UNUSED_IDS[:1])
-    plan["active_cluster"] = "auto/unused"
+    plan["active_cluster"] = "auto/unused-imports"
     ensure_plan_defaults(plan)
     expected = "Queue: 2 items"
 
@@ -348,7 +348,7 @@ def test_queue_count_agrees_across_status_next_plan_and_scan(monkeypatch, capsys
         print(text)
     show_agent_plan({}, plan=plan, breakdown=breakdown)
     status_out = capsys.readouterr().out
-    assert "Focused on: auto/unused (2 items remaining)." in status_out
+    assert "Focused on: auto/unused-imports (2 items remaining)." in status_out
 
     # next: the header total, whatever the focus and --count show
     items = build_execution_queue(
@@ -360,7 +360,7 @@ def test_queue_count_agrees_across_status_next_plan_and_scan(monkeypatch, capsys
         queue=queue,
         opts=NextOptions(count=1),
         plan_for_queue=plan,
-        effective_cluster="auto/unused",
+        effective_cluster="auto/unused-imports",
         collapse_plan_clusters=True,
     )
     assert queue["total"] == 2
@@ -436,8 +436,13 @@ def test_stale_cluster_focus_does_not_fake_an_empty_queue():
     """A remembered focus on a cluster with nothing queued showed 'Queue cleared!'."""
     items = [{"id": issue_id, "kind": "issue"} for issue_id in REVIEW_IDS]
     plan = {
-        "active_cluster": "auto/unused",
-        "clusters": {"auto/unused": {"name": "auto/unused", "issue_ids": UNUSED_IDS}},
+        "active_cluster": "auto/unused-imports",
+        "clusters": {
+            "auto/unused-imports": {
+                "name": "auto/unused-imports",
+                "issue_ids": UNUSED_IDS,
+            }
+        },
         "queue_order": [],
     }
 
@@ -446,7 +451,7 @@ def test_stale_cluster_focus_does_not_fake_an_empty_queue():
         queue={"items": list(items)},
         opts=NextOptions(count=None),
         plan_for_queue=plan,
-        effective_cluster="auto/unused",
+        effective_cluster="auto/unused-imports",
         collapse_plan_clusters=True,
     )
 

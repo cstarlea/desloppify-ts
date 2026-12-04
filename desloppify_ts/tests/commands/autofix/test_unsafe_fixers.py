@@ -11,8 +11,8 @@ import pytest
 
 import desloppify_ts.app.commands.autofix.apply_retro as retro_mod
 import desloppify_ts.app.commands.autofix.cmd as cmd_mod
+import desloppify_ts.languages.framework as framework_mod
 from desloppify_ts.base.exception_sets import CommandError
-from desloppify_ts.intelligence.narrative.action_engine import supported_fixers
 from desloppify_ts.languages._framework.base.types import FixerConfig
 from desloppify_ts.languages.typescript._fixers import get_ts_fixers
 
@@ -75,16 +75,14 @@ def test_no_typescript_fixer_is_marked_unsafe() -> None:
     assert unsafe == set()
 
 
-def test_unsafe_fixers_are_not_advertised_as_supported() -> None:
-    supported = supported_fixers({}, "typescript")
-    assert supported == {
-        "dead-useeffect",
-        "debug-logs",
-        "empty-if-chain",
-        "unused-imports",
-        "unused-params",
-        "unused-vars",
-    }
+def test_unsafe_fixer_is_not_offered_for_a_finding(monkeypatch) -> None:
+    issue = {"detector": "unused", "detail": {}, "lang": "typescript"}
+    lang = SimpleNamespace(fixers={"risky": _fixer(unsafe=True)})
+    monkeypatch.setattr(framework_mod, "get_lang", lambda _name: lang)
+    assert framework_mod.fixer_for_issue(issue) is None
+
+    lang.fixers["careful"] = _fixer(unsafe=False)
+    assert framework_mod.fixer_for_issue(issue) == "careful"
 
 
 def test_import_cascade_skips_unsafe_fixer(capsys) -> None:

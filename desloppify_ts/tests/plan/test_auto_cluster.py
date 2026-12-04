@@ -52,7 +52,7 @@ def _issue(
         "confidence": "high",
         "summary": f"Issue {fid}",
         "status": "open",
-        "detail": detail or {},
+        "detail": detail or ({"category": "imports"} if detector == "unused" else {}),
     }
 
 
@@ -74,7 +74,7 @@ def test_grouping_key_auto_fix():
     f = _issue("a", "unused")
     meta = DETECTORS.get("unused")
     key = grouping_key(f, meta)
-    assert key == "auto::unused"
+    assert key == "auto::unused::unused-imports"
 
 
 def test_grouping_key_review():
@@ -115,7 +115,9 @@ def test_grouping_key_unknown_detector():
 
 
 def test_cluster_name_auto():
-    assert cluster_name_from_key("auto::unused") == "auto/unused"
+    assert (
+        cluster_name_from_key("auto::unused::unused-imports") == "auto/unused-imports"
+    )
 
 
 def test_cluster_name_typed():
@@ -151,8 +153,8 @@ def test_auto_cluster_creates_cluster_from_issues():
 
     changes = auto_cluster_issues(plan, state)
     assert changes >= 1
-    assert "auto/unused" in plan["clusters"]
-    cluster = plan["clusters"]["auto/unused"]
+    assert "auto/unused-imports" in plan["clusters"]
+    cluster = plan["clusters"]["auto/unused-imports"]
     assert cluster["auto"] is True
     assert set(cluster["issue_ids"]) == {"u1", "u2", "u3"}
     assert cluster["action"] is not None  # should have fix command
@@ -169,7 +171,7 @@ def test_auto_cluster_skips_singletons():
 
     auto_cluster_issues(plan, state)
     # unused has only 1 issue too, so neither should be clustered
-    assert "auto/unused" not in plan["clusters"]
+    assert "auto/unused-imports" not in plan["clusters"]
     assert "auto/security" not in plan["clusters"]
 
 
@@ -181,7 +183,7 @@ def test_auto_cluster_skips_non_open():
     state = _state_with(f1, f2)
 
     auto_cluster_issues(plan, state)
-    assert "auto/unused" not in plan["clusters"]
+    assert "auto/unused-imports" not in plan["clusters"]
 
 
 def test_auto_cluster_skips_suppressed():
@@ -192,7 +194,7 @@ def test_auto_cluster_skips_suppressed():
     state = _state_with(f1, f2)
 
     auto_cluster_issues(plan, state)
-    assert "auto/unused" not in plan["clusters"]
+    assert "auto/unused-imports" not in plan["clusters"]
 
 
 def test_auto_cluster_skips_manual_cluster_members():
@@ -209,7 +211,7 @@ def test_auto_cluster_skips_manual_cluster_members():
 
     auto_cluster_issues(plan, state)
     # u1 is in a manual cluster, so only u2 is available — singleton, no auto-cluster
-    assert "auto/unused" not in plan["clusters"]
+    assert "auto/unused-imports" not in plan["clusters"]
 
 
 def test_auto_cluster_replaces_membership_on_rescan():
@@ -219,7 +221,7 @@ def test_auto_cluster_replaces_membership_on_rescan():
         _issue("u2", "unused"),
     )
     auto_cluster_issues(plan, state)
-    assert set(plan["clusters"]["auto/unused"]["issue_ids"]) == {"u1", "u2"}
+    assert set(plan["clusters"]["auto/unused-imports"]["issue_ids"]) == {"u1", "u2"}
 
     # Rescan: u2 gone, u3 added
     state2 = _state_with(
@@ -228,7 +230,7 @@ def test_auto_cluster_replaces_membership_on_rescan():
     )
     changes = auto_cluster_issues(plan, state2)
     assert changes >= 1
-    assert set(plan["clusters"]["auto/unused"]["issue_ids"]) == {"u1", "u3"}
+    assert set(plan["clusters"]["auto/unused-imports"]["issue_ids"]) == {"u1", "u3"}
 
 
 def test_auto_cluster_user_modified_merges():
@@ -239,8 +241,8 @@ def test_auto_cluster_user_modified_merges():
     )
     auto_cluster_issues(plan, state)
     # Simulate user removing u2 — sets user_modified
-    remove_from_cluster(plan, "auto/unused", ["u2"])
-    assert plan["clusters"]["auto/unused"]["user_modified"] is True
+    remove_from_cluster(plan, "auto/unused-imports", ["u2"])
+    assert plan["clusters"]["auto/unused-imports"]["user_modified"] is True
 
     # Rescan: u2 still there, u3 added
     state2 = _state_with(
@@ -250,7 +252,7 @@ def test_auto_cluster_user_modified_merges():
     )
     auto_cluster_issues(plan, state2)
     # user_modified: merges new issues in, doesn't replace
-    ids = set(plan["clusters"]["auto/unused"]["issue_ids"])
+    ids = set(plan["clusters"]["auto/unused-imports"]["issue_ids"])
     assert "u1" in ids
     assert "u3" in ids  # new issue added
 
@@ -297,13 +299,13 @@ def test_auto_cluster_deletes_stale():
         _issue("u2", "unused"),
     )
     auto_cluster_issues(plan, state)
-    assert "auto/unused" in plan["clusters"]
+    assert "auto/unused-imports" in plan["clusters"]
 
     # All issues resolved
     state2 = _state_with()
     changes = auto_cluster_issues(plan, state2)
     assert changes >= 1
-    assert "auto/unused" not in plan["clusters"]
+    assert "auto/unused-imports" not in plan["clusters"]
 
 
 def test_auto_cluster_no_tier_on_cluster():
@@ -315,7 +317,7 @@ def test_auto_cluster_no_tier_on_cluster():
     )
     auto_cluster_issues(plan, state)
     # Clusters should not carry a tier field
-    assert "tier" not in plan["clusters"]["auto/unused"]
+    assert "tier" not in plan["clusters"]["auto/unused-imports"]
 
 
 # ---------------------------------------------------------------------------
@@ -325,10 +327,10 @@ def test_auto_cluster_no_tier_on_cluster():
 
 def test_collapse_clusters_replaces_members():
     plan = empty_plan()
-    plan["clusters"]["auto/unused"] = {
-        "name": "auto/unused",
+    plan["clusters"]["auto/unused-imports"] = {
+        "name": "auto/unused-imports",
         "auto": True,
-        "cluster_key": "auto::unused",
+        "cluster_key": "auto::unused::unused-imports",
         "issue_ids": ["u1", "u2"],
         "description": "Remove 2 unused issues",
         "action": "desloppify-ts autofix unused-imports --dry-run",
@@ -367,7 +369,7 @@ def test_collapse_clusters_replaces_members():
     assert "cluster" in kinds
     cluster_items = [i for i in result if i["kind"] == "cluster"]
     assert len(cluster_items) == 1
-    assert cluster_items[0]["id"] == "auto/unused"
+    assert cluster_items[0]["id"] == "auto/unused-imports"
     assert cluster_items[0]["member_count"] == 2
     # "other" stays as individual
     non_cluster = [i for i in result if i["kind"] != "cluster"]
@@ -405,7 +407,7 @@ def test_cluster_sort_key_before_issues():
         "kind": "cluster",
         "action_type": "auto_fix",
         "member_count": 5,
-        "id": "auto/unused",
+        "id": "auto/unused-imports",
     }
     issue_item = {
         "kind": "issue",
@@ -423,7 +425,7 @@ def test_cluster_sort_auto_fix_before_refactor():
         "kind": "cluster",
         "action_type": "auto_fix",
         "member_count": 3,
-        "id": "auto/unused",
+        "id": "auto/unused-imports",
     }
     refactor = {
         "kind": "cluster",
@@ -472,8 +474,8 @@ def test_ensure_plan_defaults_adds_cluster_fields():
 
 def test_ensure_plan_defaults_backfills_legacy_autofix_cluster_semantics():
     plan = empty_plan()
-    plan["clusters"]["auto/unused"] = {
-        "name": "auto/unused",
+    plan["clusters"]["auto/unused-imports"] = {
+        "name": "auto/unused-imports",
         "auto": True,
         "issue_ids": ["u1"],
         "action": "desloppify-ts autofix unused-imports --dry-run",
@@ -481,7 +483,7 @@ def test_ensure_plan_defaults_backfills_legacy_autofix_cluster_semantics():
 
     ensure_plan_defaults(plan)
 
-    cluster = plan["clusters"]["auto/unused"]
+    cluster = plan["clusters"]["auto/unused-imports"]
     assert cluster["action_type"] == "auto_fix"
     assert cluster["execution_policy"] == EXECUTION_POLICY_EPHEMERAL_AUTOPROMOTE
 
@@ -529,7 +531,7 @@ def test_build_work_queue_no_collapse_when_drilling():
         ),
     )
     # Apply cluster focus at the call site (as production code now does)
-    items = filter_cluster_focus(result["items"], plan, "auto/unused")
+    items = filter_cluster_focus(result["items"], plan, "auto/unused-imports")
     # When drilling, items should be individual issues, not collapsed
     for item in items:
         assert item.get("kind") != "cluster"
@@ -663,17 +665,17 @@ def test_narrative_actions_mention_clusters():
         },
     ]
     clusters = {
-        "auto/unused": {
-            "name": "auto/unused",
+        "auto/unused-imports": {
+            "name": "auto/unused-imports",
             "auto": True,
-            "cluster_key": "auto::unused",
+            "cluster_key": "auto::unused::unused-imports",
             "issue_ids": ["u1", "u2", "u3", "u4", "u5"],
         },
     }
 
     _annotate_with_clusters(actions, clusters)
     assert actions[0].get("cluster_count") == 1
-    assert actions[0].get("clusters") == ["auto/unused"]
+    assert actions[0].get("clusters") == ["auto/unused-imports"]
     assert "cluster" in actions[0]["description"]
     assert actions[0]["command"] == "desloppify-ts next"
 
@@ -1027,11 +1029,11 @@ def test_repair_manual_cluster_wins_over_auto():
     plan = empty_plan()
     ensure_plan_defaults(plan)
 
-    plan["clusters"]["auto/unused"] = {
-        "name": "auto/unused",
+    plan["clusters"]["auto/unused-imports"] = {
+        "name": "auto/unused-imports",
         "issue_ids": ["a"],
         "auto": True,
-        "cluster_key": "auto::unused",
+        "cluster_key": "auto::unused::unused-imports",
         "action": None,
         "user_modified": False,
     }
@@ -1045,7 +1047,7 @@ def test_repair_manual_cluster_wins_over_auto():
     }
     plan["overrides"]["a"] = {
         "issue_id": "a",
-        "cluster": "auto/unused",
+        "cluster": "auto/unused-imports",
         "created_at": "2025-01-01T00:00:00+00:00",
     }
 
@@ -1276,8 +1278,8 @@ def test_non_judgment_issues_still_auto_cluster():
     )
 
     auto_cluster_issues(plan, state)
-    assert "auto/unused" in plan["clusters"]
-    assert set(plan["clusters"]["auto/unused"]["issue_ids"]) == {"u1", "u2"}
+    assert "auto/unused-imports" in plan["clusters"]
+    assert set(plan["clusters"]["auto/unused-imports"]["issue_ids"]) == {"u1", "u2"}
 
 
 def test_concerns_issues_still_auto_cluster():
@@ -1312,4 +1314,4 @@ def test_judgment_required_issues_still_in_state():
     assert "s1" in state["work_items"]
     assert "s2" in state["work_items"]
     # unused auto-clusters normally
-    assert "auto/unused" in plan["clusters"]
+    assert "auto/unused-imports" in plan["clusters"]

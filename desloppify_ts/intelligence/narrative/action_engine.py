@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from desloppify_ts.engine._scoring.detection import merge_potentials
@@ -17,25 +17,29 @@ from desloppify_ts.intelligence.narrative.action_engine_routing import (
     _dimension_name,
 )
 from desloppify_ts.intelligence.narrative.action_models import ActionContext, ActionItem
-from desloppify_ts.languages.framework import get_lang
+from desloppify_ts.languages.framework import autofix_command, fixer_for_issue
 from desloppify_ts.state_io import StateModel
 
 
-def supported_fixers(state: StateModel, lang: str | None) -> set[str] | None:
-    """Return supported fixers for the active language, or None when unknown."""
-    if not lang:
-        return None
+def open_by_fixer(issues: Mapping[str, Any]) -> dict[str, dict[str, int]]:
+    """Count open findings per fixer that handles them: ``{detector: {fixer: n}}``."""
+    counts: dict[str, dict[str, int]] = {}
+    for issue in issues.values():
+        if issue.get("status") != "open" or issue.get("suppressed"):
+            continue
+        fixer = fixer_for_issue(issue)
+        if fixer:
+            by_fixer = counts.setdefault(issue.get("detector", ""), {})
+            by_fixer[fixer] = by_fixer.get(fixer, 0) + 1
+    return counts
 
-    capabilities = state.get("lang_capabilities", {}).get(lang, {})
-    fixers = capabilities.get("fixers")
-    if isinstance(fixers, list):
-        return {fixer for fixer in fixers if isinstance(fixer, str)}
 
-    try:
-        fixers_by_name = get_lang(lang).fixers
-        return {name for name, fixer in fixers_by_name.items() if not fixer.unsafe}
-    except (ImportError, ValueError):
-        return None
+def largest_first(counts: dict[str, int]) -> list[tuple[str, int]]:
+    return sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+
+
+def _state_issues(state: StateModel) -> Mapping[str, Any]:
+    return state.get("work_items") or state.get("issues", {})
 
 
 def _impact_calculator(
@@ -62,32 +66,17 @@ def _impact_calculator(
     return _impact
 
 
-def _fixer_has_applicable_issues(
-    state: StateModel,
-    detector: str,
-    fixer_name: str,
-) -> bool:
-    """For smells, verify the fixer has matching open issues."""
-    if detector != "smells":
-        return True
-    smell_id = fixer_name.replace("-", "_")
-    return any(
-        issue.get("status") == "open"
-        and not issue.get("suppressed")
-        and issue.get("detector") == "smells"
-        and issue.get("detail", {}).get("smell_id") == smell_id
-        for issue in (state.get("work_items") or state.get("issues", {})).values()
-    )
-
-
 def _append_auto_fix_actions(
     actions: list[ActionItem],
     by_detector: dict[str, int],
-    supported: set[str] | None,
+    by_fixer: dict[str, dict[str, int]],
     impact_for: Callable[[str, int], float],
-    state: StateModel,
 ) -> None:
-    """Append auto-fix/manual-fix actions for detectors with auto fixers."""
+    """Append one auto-fix action per fixer, and a manual one for the rest.
+
+    A detector's fixers may cover only some of its findings, so each action
+    counts the findings its fixer handles.
+    """
     for detector, tool_info in DETECTOR_TOOLS.items():
         if tool_info["action_type"] != "auto_fix":
             continue
@@ -95,54 +84,52 @@ def _append_auto_fix_actions(
         if count == 0:
             continue
 
-        impact = round(impact_for(detector, count), 1)
-        available_fixers = [
-            fixer
-            for fixer in tool_info["fixers"]
-            if (supported is None or fixer in supported)
-            and _fixer_has_applicable_issues(state, detector, fixer)
-        ]
-        if not available_fixers:
+        fixable = 0
+        for fixer, fixer_count in largest_first(by_fixer.get(detector, {})):
+            fixable += fixer_count
+            command = autofix_command(fixer)
+            actions.append(
+                {
+                    "type": "auto_fix",
+                    "detector": detector,
+                    "count": fixer_count,
+                    "description": (
+                        f"{fixer_count} {detector} issues — run "
+                        f"`{command}` to preview, then apply"
+                    ),
+                    "command": command,
+                    "impact": round(impact_for(detector, fixer_count), 1),
+                    "dimension": _dimension_name(detector),
+                }
+            )
+
+        manual = count - fixable
+        if manual > 0:
             actions.append(
                 {
                     "type": "manual_fix",
                     "detector": detector,
-                    "count": count,
+                    "count": manual,
                     "description": (
-                        f"{count} {detector} issues — inspect with "
+                        f"{manual} {detector} issues — inspect with "
                         "`desloppify-ts next` and fix manually"
                     ),
                     "command": f"desloppify-ts show {detector} --status open",
-                    "impact": impact,
+                    "impact": round(impact_for(detector, manual), 1),
                     "dimension": _dimension_name(detector),
                 }
             )
-            continue
-
-        fixer = available_fixers[0]
-        actions.append(
-            {
-                "type": "auto_fix",
-                "detector": detector,
-                "count": count,
-                "description": (
-                    f"{count} {detector} issues — run "
-                    f"`desloppify-ts autofix {fixer} --dry-run` to preview, then apply"
-                ),
-                "command": f"desloppify-ts autofix {fixer} --dry-run",
-                "impact": impact,
-                "dimension": _dimension_name(detector),
-            }
-        )
 
 
 def compute_actions(ctx: ActionContext) -> list[ActionItem]:
     """Compute prioritized action list with tool mapping."""
     actions: list[ActionItem] = []
     impact_for = _impact_calculator(ctx.dimension_scores, ctx.state)
-    supported = supported_fixers(ctx.state, ctx.lang)
+    by_fixer = ctx.by_fixer
+    if by_fixer is None:
+        by_fixer = open_by_fixer(_state_issues(ctx.state))
 
-    _append_auto_fix_actions(actions, ctx.by_detector, supported, impact_for, ctx.state)
+    _append_auto_fix_actions(actions, ctx.by_detector, by_fixer, impact_for)
     _append_reorganize_actions(actions, ctx.by_detector, impact_for)
     _append_refactor_actions(actions, ctx.by_detector, impact_for)
     _append_debt_action(actions, ctx.debt)

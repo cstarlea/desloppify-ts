@@ -5,9 +5,9 @@ from __future__ import annotations
 from typing import Any
 
 from desloppify_ts.intelligence.narrative._constants import DETECTOR_TOOLS
-from desloppify_ts.intelligence.narrative.action_engine import supported_fixers
+from desloppify_ts.intelligence.narrative.action_engine import largest_first
 from desloppify_ts.intelligence.narrative.action_models import ToolFixer, ToolInventory
-from desloppify_ts.state_io import StateModel
+from desloppify_ts.languages.framework import autofix_command
 
 
 def _move_reasons(by_detector: dict[str, int]) -> list[str]:
@@ -25,28 +25,19 @@ def _move_reasons(by_detector: dict[str, int]) -> list[str]:
     return reasons
 
 
-def _build_fixers(
-    by_detector: dict[str, int], state: StateModel, lang: str | None
-) -> list[ToolFixer]:
+def _build_fixers(by_fixer: dict[str, dict[str, int]]) -> list[ToolFixer]:
+    """Fixers with open findings to act on; ``open_count`` is what each handles."""
     fixers: list[ToolFixer] = []
-    supported = supported_fixers(state, lang)
-
     for detector, tool_info in DETECTOR_TOOLS.items():
         if tool_info["action_type"] != "auto_fix":
             continue
-        count = by_detector.get(detector, 0)
-        if count == 0:
-            continue
-
-        for fixer in tool_info["fixers"]:
-            if supported is not None and fixer not in supported:
-                continue
+        for fixer, count in largest_first(by_fixer.get(detector, {})):
             fixers.append(
                 {
                     "name": fixer,
                     "detector": detector,
                     "open_count": count,
-                    "command": f"desloppify-ts autofix {fixer} --dry-run",
+                    "command": autofix_command(fixer),
                 }
             )
 
@@ -55,8 +46,7 @@ def _build_fixers(
 
 def compute_tools(
     by_detector: dict[str, int],
-    state: StateModel,
-    lang: str | None,
+    by_fixer: dict[str, dict[str, int]],
     badge: dict[str, Any],
 ) -> ToolInventory:
     move_keys = ["orphaned", "flat_dirs", "naming", "single_use", "coupling", "cycles"]
@@ -64,7 +54,7 @@ def compute_tools(
     reasons = _move_reasons(by_detector)
 
     return {
-        "fixers": _build_fixers(by_detector, state, lang),
+        "fixers": _build_fixers(by_fixer),
         "move": {
             "available": True,
             "relevant": organizational_issues > 0,
