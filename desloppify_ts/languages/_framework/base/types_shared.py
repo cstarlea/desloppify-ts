@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal, NotRequired, TypedDict
@@ -91,6 +91,18 @@ class FixerConfig:
     # Known to produce broken or behavior-changing edits on some inputs.
     # Unsafe fixers only write with ``--unsafe`` and are never suggested.
     unsafe: bool = False
+    # Issue ``detail`` values a finding of ``detector`` must carry for this
+    # fixer to handle it. Empty: the fixer handles every finding of ``detector``.
+    detail_match: dict[str, str] = field(default_factory=dict)
+
+    def handles(self, issue: Mapping[str, Any]) -> bool:
+        """True when this fixer acts on the given finding."""
+        if issue.get("detector") != self.detector:
+            return False
+        detail = issue.get("detail")
+        if not isinstance(detail, Mapping):
+            return not self.detail_match
+        return all(detail.get(key) == value for key, value in self.detail_match.items())
 
 
 @dataclass(frozen=True)

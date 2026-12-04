@@ -8,14 +8,17 @@ from typing import Any
 
 from desloppify_ts.base.enums import issue_status_tokens
 from desloppify_ts.base.registry import DETECTORS
-from desloppify_ts.engine._plan.cluster_semantics import ACTION_TYPE_AUTO_FIX
+from desloppify_ts.engine._plan.cluster_semantics import (
+    ACTION_TYPE_AUTO_FIX,
+    ACTION_TYPE_MANUAL_FIX,
+)
 from desloppify_ts.engine._plan.constants import is_triage_id
 from desloppify_ts.engine._state.issue_semantics import (
     is_assessment_request,
     is_review_finding,
 )
-from desloppify_ts.engine._state.schema import StateModel
 from desloppify_ts.engine._work_queue.types import WorkQueueItem
+from desloppify_ts.languages.framework import autofix_command
 
 ALL_STATUSES = set(issue_status_tokens(include_all=True))
 ACTION_TYPE_PRIORITY = {"auto_fix": 0, "refactor": 1, "manual_fix": 2, "reorganize": 3}
@@ -142,40 +145,21 @@ def slugify(text: str) -> str:
     return re.sub(r"[^a-z0-9_]+", "_", text.lower()).strip("_")
 
 
-def supported_fixers_for_item(
-    state: StateModel, item: WorkQueueItem
-) -> set[str] | None:
-    """Return supported fixers for an item's language when known."""
-    lang = str(item.get("lang", "") or "").strip()
-    if not lang:
-        return None
-
-    caps_obj = state.get("lang_capabilities")
-    if not isinstance(caps_obj, dict):
-        return None
-    lang_caps_obj = caps_obj.get(lang)
-    if not isinstance(lang_caps_obj, dict):
-        return None
-
-    fixers = lang_caps_obj.get("fixers")
-    if not isinstance(fixers, list):
-        return None
-    return {fixer for fixer in fixers if isinstance(fixer, str)}
-
-
-def primary_command_for_issue(
-    item: WorkQueueItem, *, supported_fixers: set[str] | None = None
+def action_type_for_issue(
+    item: WorkQueueItem | dict[str, Any], fixer: str | None
 ) -> str:
-    detector = item.get("detector", "")
-    meta = DETECTORS.get(detector)
-    if meta and meta.action_type == "auto_fix" and meta.fixers:
-        available_fixers = [
-            fixer
-            for fixer in meta.fixers
-            if supported_fixers is not None and fixer in supported_fixers
-        ]
-        if available_fixers:
-            return f"desloppify-ts autofix {available_fixers[0]} --dry-run"
+    """Action type of one finding: auto-fix only when a fixer handles it."""
+    if fixer:
+        return ACTION_TYPE_AUTO_FIX
+    meta = DETECTORS.get(item.get("detector", ""))
+    if meta is None or meta.action_type == ACTION_TYPE_AUTO_FIX:
+        return ACTION_TYPE_MANUAL_FIX
+    return meta.action_type
+
+
+def primary_command_for_issue(item: WorkQueueItem, *, fixer: str | None = None) -> str:
+    if fixer:
+        return autofix_command(fixer)
     if is_assessment_request(item):
         dim_key = (item.get("detail") or {}).get("dimension", "")
         if dim_key:
@@ -187,6 +171,7 @@ def primary_command_for_issue(
 __all__ = [
     "ALL_STATUSES",
     "ATTEST_EXAMPLE",
+    "action_type_for_issue",
     "SKIP_ATTEST_EXAMPLE",
     "detail_dict",
     "is_auto_fix_item",
@@ -198,6 +183,5 @@ __all__ = [
     "scope_matches",
     "slugify",
     "status_matches",
-    "supported_fixers_for_item",
     "workflow_stage_name",
 ]

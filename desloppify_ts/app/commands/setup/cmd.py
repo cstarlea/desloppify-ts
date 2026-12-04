@@ -12,6 +12,7 @@ from desloppify_ts.app.commands.update_skill import (
     _replace_section,
 )
 from desloppify_ts.app.skill_docs import GLOBAL_TARGETS, SKILL_VERSION, SKILL_VERSION_RE
+from desloppify_ts.app.upstream_skill import report_upstream_skill
 from desloppify_ts.base.discovery.file_paths import safe_write_text
 from desloppify_ts.base.exception_sets import CommandError
 from desloppify_ts.base.output.terminal import colorize
@@ -181,6 +182,7 @@ def cmd_setup(args: argparse.Namespace) -> None:
     interface = getattr(args, "interface", None)
     interface = interface.lower() if isinstance(interface, str) else None
     _run_global_setup(interface)
+    report_upstream_skill(remove=getattr(args, "remove_upstream", False))
 
 
 __all__ = ["cmd_setup"]

@@ -20,7 +20,12 @@ pip install --upgrade "desloppify-ts[full]"
 
 The `[full]` extra adds tree-sitter (accurate import parsing and the syntax-tree fixers), scorecard images and YAML plan export. The language pack fetches its grammars on first use; run `desloppify-ts setup --grammars` once with network access (for example before going offline or in a CI image) to download and check them.
 
-Coming from upstream `desloppify`? The two install side by side without clashing: this package's module is `desloppify_ts` and its state lives in `.desloppify-ts/`. Upstream's `.desloppify/` state, config and skill files are not read; scan again to start fresh, and run `desloppify-ts update-skill` to install the new skill.
+Coming from upstream `desloppify`? The two install side by side without clashing: this package's module is `desloppify_ts` and its state lives in `.desloppify-ts/`. Upstream's `.desloppify/` state and config are not read; scan again to start fresh, and run `desloppify-ts update-skill` to install the new skill.
+
+Upstream's skill is a different matter: the tool ignores it, but your agent still loads it next to the new one, and it tells the agent to run `desloppify` and use `.desloppify/`. Remove it. `desloppify-ts setup` and `desloppify-ts update-skill` list every copy they find and how to delete it; add `--remove-upstream` to have them do it. The places upstream wrote to:
+
+- its own skill files, in the project and in your home directory: `skills/desloppify/SKILL.md` under `.claude/`, `.agents/`, `.opencode/`, `.qwen/`, `.factory/`, `.rovodev/`, `~/.gemini/`, `~/.config/agents/` and `~/.config/opencode/`, plus `.cursor/rules/desloppify.md`. Delete the `desloppify` directory (or the Cursor rule file).
+- a section in shared files: `AGENTS.md`, `CLAUDE.md`, `.github/copilot-instructions.md` and `~/.codex/AGENTS.md`. Delete the lines from `<!-- desloppify-begin -->` to the last `<!-- desloppify-end -->`, and the `name: desloppify` block between `---` lines just above them. Leave the `desloppify-ts` section alone.
 
 <img src="https://raw.githubusercontent.com/cstarlea/desloppify-ts/main/assets/explained.png" width="100%">
 

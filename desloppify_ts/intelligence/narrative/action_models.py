@@ -72,3 +72,5 @@ class ActionContext:
     debt: dict[str, float]
     lang: str | None
     clusters: dict | None = None
+    # Open findings per fixer ({detector: {fixer: n}}); None counts them from state.
+    by_fixer: dict[str, dict[str, int]] | None = None

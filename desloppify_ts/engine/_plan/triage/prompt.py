@@ -318,7 +318,7 @@ Respond with a single JSON object matching this schema:
   "priority_rationale": "why the dependency_order is what it is",
   "auto_cluster_decisions": [
     {"cluster": "auto/security", "action": "promote", "priority": "first", "reason": "high-value security fixes"},
-    {"cluster": "auto/unused", "action": "skip", "reason": "mostly test assert noise"},
+    {"cluster": "auto/unused-imports", "action": "skip", "reason": "mostly test assert noise"},
     {"cluster": "auto/test_coverage", "action": "defer", "reason": "clean up code quality issues first — tests lock in current patterns"}
   ]
 }

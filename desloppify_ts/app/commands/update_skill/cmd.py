@@ -14,6 +14,7 @@ from desloppify_ts.app.skill_docs import (
     SkillInstall,
     find_installed_skill,
 )
+from desloppify_ts.app.upstream_skill import report_upstream_skill
 from desloppify_ts.base.discovery.file_paths import safe_write_text
 from desloppify_ts.base.discovery.paths import get_project_root
 from desloppify_ts.base.exception_sets import CommandError
@@ -207,6 +208,22 @@ def _run_cmd_update_skill(
     colorize_fn,
 ) -> None:
     """Run the update-skill command with injectable package seams."""
+    _install_or_explain(
+        args,
+        resolve_interface_fn=resolve_interface_fn,
+        update_installed_skill_fn=update_installed_skill_fn,
+        colorize_fn=colorize_fn,
+    )
+    report_upstream_skill(remove=getattr(args, "remove_upstream", False))
+
+
+def _install_or_explain(
+    args: argparse.Namespace,
+    *,
+    resolve_interface_fn,
+    update_installed_skill_fn,
+    colorize_fn,
+) -> None:
     interface = resolve_interface_fn(getattr(args, "interface", None))
 
     if not interface:

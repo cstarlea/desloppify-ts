@@ -73,16 +73,46 @@ def _fix_logs(entries, *, dry_run=False):
     return result
 
 
+def _unused_fixer(label, category, fix, verb, dry_verb) -> FixerConfig:
+    """A fixer for the ``unused`` findings of one category."""
+    return FixerConfig(
+        label,
+        _det_unused(category),
+        fix,
+        "unused",
+        verb,
+        dry_verb,
+        detail_match={"category": category},
+    )
+
+
+def _smell_fixer(label, smell_id, fix, verb, dry_verb) -> FixerConfig:
+    """A fixer for the ``smells`` findings of one smell ID."""
+    return FixerConfig(
+        label,
+        _det_smell(smell_id),
+        fix,
+        "smells",
+        verb,
+        dry_verb,
+        detail_match={"smell_id": smell_id},
+    )
+
+
 def get_ts_fixers() -> dict[str, FixerConfig]:
-    """Build the TypeScript fixer registry (lazy-loaded)."""
+    """Build the TypeScript fixer registry (lazy-loaded).
+
+    This is the only place that says which findings a fixer handles: the
+    category or smell ID given here selects the entries the fixer runs on and
+    is what ``FixerConfig.handles`` matches a finding against.
+    """
     fixers_mod = _ts_fixers_mod()
     removed, would_remove = "Removed", "Would remove"
     return {
-        "unused-imports": FixerConfig(
+        "unused-imports": _unused_fixer(
             "unused imports",
-            _det_unused("imports"),
+            "imports",
             fixers_mod.fix_unused_imports,
-            "unused",
             removed,
             would_remove,
         ),
@@ -94,35 +124,27 @@ def get_ts_fixers() -> dict[str, FixerConfig]:
             removed,
             would_remove,
         ),
-        "unused-vars": FixerConfig(
-            "unused vars",
-            _det_unused("vars"),
-            _fix_vars,
-            "unused",
-            removed,
-            would_remove,
+        "unused-vars": _unused_fixer(
+            "unused vars", "vars", _fix_vars, removed, would_remove
         ),
-        "unused-params": FixerConfig(
+        "unused-params": _unused_fixer(
             "unused params",
-            _det_unused("params"),
+            "params",
             fixers_mod.fix_unused_params,
-            "unused",
             "Prefixed",
             "Would prefix",
         ),
-        "dead-useeffect": FixerConfig(
+        "dead-useeffect": _smell_fixer(
             "dead useEffect calls",
-            _det_smell("dead_useeffect"),
+            "dead_useeffect",
             fixers_mod.fix_dead_useeffect,
-            "smells",
             removed,
             would_remove,
         ),
-        "empty-if-chain": FixerConfig(
+        "empty-if-chain": _smell_fixer(
             "empty if/else chains",
-            _det_smell("empty_if_chain"),
+            "empty_if_chain",
             fixers_mod.fix_empty_if_chain,
-            "smells",
             removed,
             would_remove,
         ),

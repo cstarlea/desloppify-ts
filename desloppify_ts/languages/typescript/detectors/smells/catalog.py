@@ -107,8 +107,7 @@ TS_SMELL_CHECKS = [
     {
         "id": "hardcoded_url",
         "label": "Hardcoded URL in source code",
-        "pattern": r"""(?:['\"])https?://[^\s'\"]+(?:['\"])""",
-        "anchor": "literal",
+        "pattern": None,
         "severity": "medium",
         "skip_in_tests": True,
     },
