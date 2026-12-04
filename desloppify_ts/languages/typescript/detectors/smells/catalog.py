@@ -190,7 +190,7 @@ TS_SMELL_CHECKS = [
     },
     {
         "id": "nested_closure",
-        "label": "Deeply nested closures — extract to module level",
+        "label": "Closures nested 4+ deep — name the inner functions and move them out",
         "pattern": None,
         "severity": "medium",
     },
