@@ -115,6 +115,58 @@ def test_scan_from_inside_the_sub_folder_finds_the_repo_tests(tmp_path, monkeypa
     assert untested == []
 
 
+def _with_unimported_module(repo: Path) -> None:
+    widgets = repo / "services" / "widgets"
+    (widgets / "gamma.mjs").write_text(_MODULE.format(name="gamma"))
+    # A sibling the config excludes, outside the scanned sub-folder.
+    (repo / "services" / "gadgets").mkdir()
+    (repo / "services" / "gadgets" / "delta.mjs").write_text(
+        _MODULE.format(name="delta")
+    )
+
+
+def test_modules_imported_by_repo_tests_are_not_orphaned(tmp_path, monkeypatch):
+    repo = _repo(tmp_path)
+    _with_unimported_module(repo)
+    state_file = tmp_path / "elsewhere" / "state.json"
+
+    code = _scan(
+        monkeypatch, repo, "--path", "services/widgets", "--state", str(state_file)
+    )
+
+    assert code == 0
+    assert _open_issues(state_file, "orphaned") == ["services/widgets/gamma.mjs"]
+
+
+def test_scan_from_inside_the_sub_folder_scans_only_it(tmp_path, monkeypatch):
+    repo = _repo(tmp_path)
+    _with_unimported_module(repo)
+    service = repo / "services" / "widgets"
+    state_file = tmp_path / "elsewhere" / "state.json"
+
+    code = _scan(monkeypatch, service, "--path", ".", "--state", str(state_file))
+
+    assert code == 0
+    assert _scanned_files(state_file) == 3  # alpha, beta, gamma; not the tests
+    assert _open_issues(state_file, "orphaned") == ["services/widgets/gamma.mjs"]
+    state = json.loads(state_file.read_text())
+    assert state["scan_path"] == "services/widgets"
+
+
+def test_full_scan_counts_test_importers_too(tmp_path, monkeypatch):
+    repo = _repo(tmp_path)
+    _with_unimported_module(repo)
+    (repo / ".desloppify-ts" / "config.json").write_text("{}")
+    state_file = tmp_path / "elsewhere" / "state.json"
+
+    code = _scan(monkeypatch, repo, "--path", ".", "--state", str(state_file))
+
+    assert code == 0
+    orphaned = _open_issues(state_file, "orphaned")
+    assert "services/widgets/gamma.mjs" in orphaned
+    assert not [f for f in orphaned if f.endswith(("alpha.mjs", "beta.mjs"))]
+
+
 def test_default_path_keeps_the_config_exclude(tmp_path, monkeypatch, capsys):
     repo = _repo(tmp_path)
     (repo / "src").mkdir()

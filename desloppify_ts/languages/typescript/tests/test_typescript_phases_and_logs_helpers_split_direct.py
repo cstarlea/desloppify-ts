@@ -334,6 +334,8 @@ def test_phases_coupling_helpers_and_orchestration(monkeypatch) -> None:
         get_area=lambda path: "shared" if "shared" in str(path) else "tool",
         extensions=[".ts", ".tsx"],
         entry_patterns=["src/main.ts"],
+        external_test_dirs=["tests"],
+        test_file_extensions=[".ts"],
         file_finder=lambda _path: ["src/a.ts"],
         runtime_setting=lambda key: {
             "layers": [
