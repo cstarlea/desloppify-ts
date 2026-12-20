@@ -52,7 +52,7 @@ TS_SMELL_CHECKS = [
     {
         "id": "hardcoded_color",
         "label": "Hardcoded color values",
-        "pattern": r"""(?:color|background|border|fill|stroke)\s*[:=]\s*['"]#[0-9a-fA-F]{3,8}['"]""",
+        "pattern": None,
         "severity": "medium",
         "skip_in_tests": True,
     },

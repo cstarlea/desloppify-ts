@@ -31,6 +31,23 @@ from .helpers import (
 _CATCH_RE = re.compile(r"catch\s*\([^)]*\)\s*\{")
 _DEFAULT_VALUES = frozenset({"false", "null", "undefined", "0", "''", '""'})
 _CONSOLE_LOGGERS = frozenset({"console.error", "console.warn", "console.log"})
+# A returned object that reports the failure: a discriminant saying it failed
+# (``ok: false``, ``status: 'error'``) beside a field carrying the reason.
+_SUCCESS_KEYS = frozenset({"ok", "success", "succeeded", "successful"})
+_STATUS_KEYS = frozenset({"status", "state", "result", "outcome", "kind", "type"})
+_FAILURE_STATUSES = frozenset({"error", "failed", "failure", "fail", "rejected", "err"})
+_REASON_KEY = re.compile(r"(?i)(?:error|message|reason|cause|detail)s?$|^(?:err|msg)$")
+_TEXT_FAILURE_DISCRIMINANT = re.compile(
+    r"""\b(?:ok|success|succeeded|successful)\s*:\s*false\b"""
+    r"""|\b(?:status|state|result|outcome|kind|type)\s*:\s*['"]"""
+    r"""(?:error|failed|failure|fail|rejected|err)['"]"""
+)
+_TEXT_REASON_FIELD = re.compile(
+    r"""(?i)\b\w*(?:error|message|reason|cause|detail)s?\s*:"""
+    r"""(?!\s*(?:(?:false|null|undefined|0)\b|''|""))"""
+    r"""|\b(?:\w*(?:error|message|reason)s?|err|msg)\s*[,}]"""
+)
+_CATCH_BINDING_RE = re.compile(r"catch\s*\(\s*([A-Za-z_$][\w$]*)")
 
 
 def _catch_clauses(parsed: ParsedSource) -> list:
@@ -45,8 +62,10 @@ def _detect_catch_return_default(ctx, smell_counts: dict[str, list[dict]]) -> No
         return
     for clause in _catch_clauses(parsed):
         body = clause.child_by_field_name("body")
+        bound = _bound_names(clause.child_by_field_name("parameter"))
         if body is not None and any(
             _default_fields(parsed, value) >= _CATCH_DEFAULT_FIELD_THRESHOLD
+            and not _reports_failure(parsed, value, bound)
             for value in _returned_objects(body)
         ):
             _emit(
@@ -73,6 +92,59 @@ def _returned_objects(body):
         stack.extend(
             child for child in node.named_children if child.type not in FUNCTIONS
         )
+
+
+def _bound_names(parameter) -> frozenset[str]:
+    """The names a catch clause binds: ``e`` or each name of ``{ message }``."""
+    if parameter is None:
+        return frozenset()
+    if parameter.type == "identifier":
+        return frozenset({parameter.text.decode("utf-8", "replace")})
+    return frozenset(
+        node.text.decode("utf-8", "replace")
+        for node in descendants(
+            parameter, ("identifier", "shorthand_property_identifier_pattern")
+        )
+    )
+
+
+def _reports_failure(parsed: ParsedSource, obj, bound: frozenset[str]) -> bool:
+    """Whether a returned object tells the caller it failed, rather than
+    passing defaults off as a result: a field uses the caught error, or a
+    failure discriminant sits beside a field with the reason."""
+    if bound and any(
+        parsed.text(node) in bound
+        for node in descendants(obj, ("identifier", "shorthand_property_identifier"))
+    ):
+        return True
+    discriminant = reason = False
+    for member in obj.named_children:
+        if member.type == "shorthand_property_identifier":
+            reason = reason or _REASON_KEY.search(parsed.text(member)) is not None
+            continue
+        if member.type != "pair":
+            continue
+        key = member.child_by_field_name("key")
+        value = member.child_by_field_name("value")
+        if key is None or value is None:
+            continue
+        name = parsed.text(key).strip("'\"")
+        text = parsed.text(value)
+        if name in _SUCCESS_KEYS and text == "false":
+            discriminant = True
+        elif (
+            name in _STATUS_KEYS
+            and value.type == "string"
+            and text[1:-1] in _FAILURE_STATUSES
+        ):
+            discriminant = True
+        elif (
+            _REASON_KEY.search(name)
+            and text not in _DEFAULT_VALUES
+            and value.type not in FUNCTIONS
+        ):
+            reason = True
+    return discriminant and reason
 
 
 def _default_fields(parsed: ParsedSource, obj) -> int:
@@ -116,9 +188,25 @@ def _catch_return_default_regex(ctx, smell_counts: dict[str, list[dict]]) -> Non
         false_count = len(
             re.findall(r":\s*(?:false|null|undefined|0|''|\"\")\b", obj_content)
         )
-        if noop_count + false_count >= _CATCH_DEFAULT_FIELD_THRESHOLD:
-            line_no, snippet = _content_line_info(ctx.content, match.start())
-            _emit(smell_counts, "catch_return_default", ctx, line_no, snippet)
+        if noop_count + false_count < _CATCH_DEFAULT_FIELD_THRESHOLD:
+            continue
+        if _text_reports_failure(match.group(), obj_content):
+            continue
+        line_no, snippet = _content_line_info(ctx.content, match.start())
+        _emit(smell_counts, "catch_return_default", ctx, line_no, snippet)
+
+
+def _text_reports_failure(catch_head: str, obj_content: str) -> bool:
+    """``_reports_failure`` on the text of the object; a key is not a use."""
+    binding = _CATCH_BINDING_RE.match(catch_head)
+    if binding is not None and re.search(
+        rf"(?<![.\w$]){re.escape(binding.group(1))}\b(?!\s*:)", obj_content
+    ):
+        return True
+    return bool(
+        _TEXT_FAILURE_DISCRIMINANT.search(obj_content)
+        and _TEXT_REASON_FIELD.search(obj_content)
+    )
 
 
 _EFFECT_CALLEES = frozenset({"useEffect", "React.useEffect"})

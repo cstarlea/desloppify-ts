@@ -15,7 +15,7 @@ from desloppify_ts.languages.typescript.detectors.smells import (
 
 _TEST_IDIOMS = (
     "const base = 'https://app.example.com/login';\n"
-    "const team = { color: '#3366CC' };\n"
+    "const teamStyle = { color: '#3366CC' };\n"
     "if (elapsed > 86401) done();\n"
     "const name = user!.name;\n"
     "const db = mock as unknown as Database;\n"

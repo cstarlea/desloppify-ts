@@ -22,6 +22,7 @@ from .catalog import (
     SEVERITY_ORDER,
     TS_SMELL_CHECKS,
 )
+from .detector_colors import _detect_hardcoded_colors
 from .detector_flow import (
     _detect_async_no_await,
     _detect_empty_if_chains,
@@ -55,6 +56,7 @@ _MULTI_LINE_DETECTORS = (
     _detect_dead_useeffects,
     _detect_empty_if_chains,
     _detect_error_no_throw,
+    _detect_hardcoded_colors,
     _detect_hardcoded_urls,
     _detect_high_cyclomatic_complexity,
     _detect_magic_numbers,
