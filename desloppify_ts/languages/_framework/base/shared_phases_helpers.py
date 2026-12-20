@@ -9,6 +9,7 @@ from typing import Any
 
 from desloppify_ts.base.coercions import coerce_confidence
 from desloppify_ts.base.discovery.paths import get_project_root
+from desloppify_ts.base.discovery.source import DEFAULT_EXCLUSIONS
 from desloppify_ts.base.output.fallbacks import warn_best_effort
 from desloppify_ts.base.output.terminal import log
 from desloppify_ts.engine._state.filtering import make_issue
@@ -72,6 +73,36 @@ def _filter_boilerplate_entries_by_zone(
     return filtered
 
 
+def _enclosing_git_root(start: Path) -> Path | None:
+    for directory in (start, *start.parents):
+        if (directory / ".git").exists():
+            return directory
+    return None
+
+
+def _external_test_roots(path_root: Path, project_root: Path) -> list[Path]:
+    """Directories whose test folders may hold tests for the scanned path.
+
+    The project root, plus every ancestor of the scan path up to the enclosing
+    git root (or the project root, outside git): a sub-folder scan still finds
+    the repository's ``test/`` for its modules. The git root bounds the walk.
+    """
+    roots = [project_root]
+    resolved_root = project_root.resolve()
+    start = path_root if path_root.is_dir() else path_root.parent
+    boundary = _enclosing_git_root(start)
+    if boundary is None and start.is_relative_to(resolved_root):
+        boundary = resolved_root
+    if boundary is None:
+        return roots
+    for directory in start.parents:
+        if not directory.is_relative_to(boundary):
+            break
+        if directory != resolved_root:
+            roots.append(directory)
+    return roots
+
+
 def _find_external_test_files(
     path: Path,
     lang: LangRuntimeContract,
@@ -84,16 +115,18 @@ def _find_external_test_files(
     project_root = get_project_root_fn()
     test_dirs = lang.external_test_dirs or ["tests", "test"]
     exts = tuple(lang.test_file_extensions or lang.extensions)
-    for test_dir in test_dirs:
-        directory = project_root / test_dir
-        if not directory.is_dir():
-            continue
-        if directory.resolve().is_relative_to(path_root):
-            continue
-        for root, _, files in os.walk(directory):
-            for filename in files:
-                if any(filename.endswith(ext) for ext in exts):
-                    extra.add(os.path.join(root, filename))
+    for base in _external_test_roots(path_root, project_root):
+        for test_dir in test_dirs:
+            directory = base / test_dir
+            if not directory.is_dir():
+                continue
+            if directory.resolve().is_relative_to(path_root):
+                continue
+            for root, dirnames, files in os.walk(directory):
+                dirnames[:] = [d for d in dirnames if d not in DEFAULT_EXCLUSIONS]
+                for filename in files:
+                    if any(filename.endswith(ext) for ext in exts):
+                        extra.add(os.path.join(root, filename))
     return extra
 
 
