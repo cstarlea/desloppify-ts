@@ -12,6 +12,7 @@ import os
 from functools import lru_cache
 from pathlib import Path
 
+from desloppify_ts.languages.typescript.detectors.deps.imports import strip_query
 from desloppify_ts.languages.typescript.detectors.deps.packages import (
     Package,
     WorkspaceResolver,
@@ -257,7 +258,11 @@ class ModuleResolver:
         self.package_scopes = _PackageScopeLookup(self.project_root, self.packages)
 
     def resolve(self, specifier: str, from_file: str) -> str | None:
-        """Absolute path of the source file *specifier* names, or None."""
+        """Absolute path of the source file *specifier* names, or None.
+
+        A ``?query`` or ``#hash`` suffix (``./a.js?raw``) is ignored.
+        """
+        specifier = strip_query(specifier)
         from_abs = self._absolute(from_file)
         tsconfig_root, tsconfig_paths = self.tsconfigs.for_file(from_abs)
         target = specifier_target(

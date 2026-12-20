@@ -47,6 +47,8 @@ def finalize_graph(graph: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]
             v["importers"] = v["importers"] - excluded_keys
             if "deferred_imports" in v:
                 v["deferred_imports"] = v["deferred_imports"] - excluded_keys
+            if "url_referrers" in v:
+                v["url_referrers"] = v["url_referrers"] - excluded_keys
 
     for v in graph.values():
         v["import_count"] = len(v["imports"])

@@ -5,11 +5,16 @@ from __future__ import annotations
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import desloppify_ts.languages.typescript.detectors.deps as deps_detector_mod
+import desloppify_ts.languages.typescript.detectors.deps.imports as imports_mod
 import desloppify_ts.languages.typescript.detectors.deps.resolve as deps_resolve_mod
+import desloppify_ts.languages.typescript.detectors.knip_adapter as knip_mod
+import desloppify_ts.languages.typescript.phases_coupling as phases_mod
+from desloppify_ts.engine.detectors.graph import detect_cycles
 from desloppify_ts.engine.detectors.orphaned import (
     OrphanedDetectionOptions,
     detect_orphaned_files,
@@ -41,6 +46,7 @@ from desloppify_ts.languages.typescript.detectors.deps.resolver import (
 )
 from desloppify_ts.languages.typescript.detectors.deps.url_entries import url_entries
 
+_TREESITTER = imports_mod.ImportExtractor().uses_treesitter
 _FILLER = "\n".join(f"export const v{i} = {i};" for i in range(12)) + "\n"
 
 
@@ -204,3 +210,100 @@ def test_config_file_gets_no_coverage_issue(tmp_path):
     result = run_test_coverage(graph, zone_map, "typescript")
     assert "capacitor.config.ts" not in {e["file"] for e in result.entries}
     assert result.scored_files == 1
+
+
+# ── files referenced with new URL(..., import.meta.url) ──────
+
+
+_URL_HOST = (
+    "import { fileURLToPath } from 'node:url';\n"
+    "export const template = fileURLToPath(\n"
+    "  new URL('../templates/worker.js', import.meta.url),\n"
+    ");\n"
+    "export const helper = new URL(`./helper.mjs?v=2`, import.meta.url);\n"
+    "export const binary = new URL('./codec.wasm', import.meta.url);\n"
+    "// new URL('./commented.js', import.meta.url)\n"
+    "export const elsewhere = new URL('./not-relative.js', base);\n"
+)
+
+
+def _url_project(root: Path) -> None:
+    _write(
+        root,
+        {
+            "src/integrations/host.mjs": _URL_HOST,
+            "src/templates/worker.js": _FILLER,
+            "src/integrations/helper.mjs": _FILLER,
+            "src/integrations/codec.wasm": "\0asm",
+            "src/integrations/commented.js": _FILLER,
+            "src/integrations/not-relative.js": _FILLER,
+        },
+    )
+
+
+def _ts_orphans(root: Path, monkeypatch) -> list[str]:
+    """Orphans as the scan reports them, through the TypeScript phase."""
+    monkeypatch.setattr(
+        knip_mod, "run_knip", lambda *a, **k: knip_mod.KnipRun(None, failure="off")
+    )
+    lang = SimpleNamespace(
+        extensions=[".ts", ".tsx", ".js", ".mjs"],
+        entry_patterns=[],
+        barrel_names=set(),
+        zone_map=None,
+        runtime_cache={},
+    )
+    graph = deps_detector_mod.build_dep_graph(root)
+    entries, _ = phases_mod.find_orphans(root, graph, lang)
+    return sorted(
+        Path(e["file"]).relative_to(root.resolve()).as_posix() for e in entries
+    )
+
+
+@pytest.mark.parametrize("treesitter", [True, False], ids=["treesitter", "regex"])
+def test_new_url_import_meta_url_target_is_not_orphaned(
+    tmp_path, monkeypatch, treesitter
+):
+    if treesitter and not _TREESITTER:
+        pytest.skip("needs tree-sitter with the tsx grammar")
+    if not treesitter:
+        monkeypatch.setattr(imports_mod, "_parser", lambda: None)
+    _url_project(tmp_path)
+    graph = deps_detector_mod.build_dep_graph(tmp_path)
+    host = str((tmp_path / "src/integrations/host.mjs").resolve())
+    worker = str((tmp_path / "src/templates/worker.js").resolve())
+    helper = str((tmp_path / "src/integrations/helper.mjs").resolve())
+    assert graph[worker]["url_referrers"] == {host}
+    assert graph[helper]["url_referrers"] == {host}
+    # A reference by URL is no import: no fan-in, no edge for cycles.
+    assert graph[worker]["importers"] == set()
+    assert graph[host]["imports"] == set()
+    orphans = _ts_orphans(tmp_path, monkeypatch)
+    assert "src/templates/worker.js" not in orphans
+    assert "src/integrations/helper.mjs" not in orphans
+    assert "src/integrations/not-relative.js" in orphans
+    if treesitter:
+        assert "src/integrations/commented.js" in orphans
+
+
+@pytest.mark.skipif(not _TREESITTER, reason="needs tree-sitter with the tsx grammar")
+def test_url_references_do_not_form_cycles(tmp_path):
+    _write(
+        tmp_path,
+        {
+            "src/pool.ts": (
+                "import { task } from './task';\n"
+                "export const url = new URL('./task.ts', import.meta.url);\n"
+                "export const run = () => task;\n"
+            ),
+            "src/task.ts": (
+                "import { url } from './pool';\nexport const task = () => url;\n"
+            ),
+            "src/a.ts": ("export const b = new URL('./b.ts', import.meta.url);\n"),
+            "src/b.ts": "export const a = new URL('./a.ts', import.meta.url);\n",
+        },
+    )
+    cycles, _ = detect_cycles(deps_detector_mod.build_dep_graph(tmp_path))
+    assert [sorted(Path(f).name for f in c["files"]) for c in cycles] == [
+        ["pool.ts", "task.ts"]
+    ]
