@@ -23,8 +23,6 @@ class _FakeCouplingLang:
     extensions = [".ts", ".tsx"]
     entry_patterns = ["main.ts", "/tests/"]
     barrel_names = {"index.ts", "index.tsx"}
-    external_test_dirs = ["tests"]
-    test_file_extensions = [".ts"]
     file_finder = staticmethod(lambda _path: [])
     zone_map = None
     runtime_cache: dict = {}
