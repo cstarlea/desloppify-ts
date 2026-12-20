@@ -384,3 +384,41 @@ def test_qualified_index_maps_with_windows_path_module(tmp_path, windows_paths, 
     elsewhere = _touch(tmp_path, "src/profile/index.ts").replace("/", sep)
     assert map_test_to_source(test, {elsewhere}) is None
     assert map_test_to_source(test, {own, elsewhere}) == own
+
+
+@pytest.mark.parametrize("treesitter", [True, False], ids=["treesitter", "regex"])
+def test_query_string_imports_count_as_direct_tests(tmp_path, monkeypatch, treesitter):
+    import desloppify_ts.languages.typescript.detectors.deps.imports as imports_mod
+
+    if treesitter and not ImportExtractor().uses_treesitter:
+        pytest.skip("needs tree-sitter with the tsx grammar")
+    if not treesitter:
+        monkeypatch.setattr(imports_mod, "_parser", lambda: None)
+    monkeypatch.setattr(ts_coverage_mod, "_extractor", lambda: ImportExtractor())
+    _touch(tmp_path, "src/utils/client.mjs", "export const load = () => 1;\n")
+    _touch(tmp_path, "src/utils/parser.ts", "export const parse = () => 1;\n")
+    _touch(tmp_path, "src/assets/worker.js", "export {};\n")
+    content = (
+        "let n = 0;\n"
+        "const fresh = () => import(`../../src/utils/client.mjs?copy=${n++}`);\n"
+        "import { parse } from '../../src/utils/parser.ts?raw';\n"
+        "const url = new URL('../../src/assets/worker.js', import.meta.url);\n"
+    )
+    test_file = str(tmp_path / "test/site/client.test.mjs")
+    _touch(tmp_path, "test/site/client.test.mjs", content)
+    production = {
+        str((tmp_path / name).resolve())
+        for name in (
+            "src/utils/client.mjs",
+            "src/utils/parser.ts",
+            "src/assets/worker.js",
+        )
+    }
+    resolved = {
+        ts_coverage_mod.resolve_import_spec(spec, test_file, production)
+        for spec in parse_test_import_specs(content)
+    }
+    assert resolved == {
+        str((tmp_path / "src/utils/client.mjs").resolve()),
+        str((tmp_path / "src/utils/parser.ts").resolve()),
+    }

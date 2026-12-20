@@ -22,9 +22,11 @@ from desloppify_ts.languages.typescript.detectors.deps.imports import (
     RESOLVE,
     SIDE_EFFECT,
     STATIC,
+    URL,
     ImportExtractor,
     ImportRef,
     extract_imports_regex,
+    strip_query,
 )
 
 _TREESITTER = ImportExtractor().uses_treesitter
@@ -344,3 +346,69 @@ def test_typescript_source_wins_over_a_javascript_file_of_the_same_name(tmp_path
     _write(tmp_path, "main.ts", "import { x } from './util';\n")
     graph = deps_detector_mod.build_dep_graph(tmp_path)
     assert graph[_key(tmp_path, "main.ts")]["imports"] == {_key(tmp_path, "util.ts")}
+
+
+# ── query strings and URL references ─────────────────────────
+
+
+@pytest.mark.parametrize("treesitter", [True, False], ids=["treesitter", "regex"])
+def test_query_and_url_forms_are_extracted(monkeypatch, treesitter):
+    if treesitter and not _TREESITTER:
+        pytest.skip("needs tree-sitter with the tsx grammar")
+    text = (
+        "import raw from './a.js?raw';\n"
+        "const b = (n) => import(`../src/b.mjs?copy=${n}`);\n"
+        "const c = (n) => import(`./c.mjs#${n}`);\n"
+        "const d = new URL('./d.js', import.meta.url);\n"
+        "const e = new URL(`../e.wasm`, import.meta.url);\n"
+        "const f = new URL('https://example.com/f.js', import.meta.url);\n"
+        "const g = new URL('./g.js', other);\n"
+    )
+    if treesitter:
+        refs = ImportExtractor().extract_text(text)
+    else:
+        refs = extract_imports_regex(text)
+    assert set(refs) == {
+        ImportRef("./a.js?raw", STATIC),
+        ImportRef("../src/b.mjs", DYNAMIC),
+        ImportRef("./c.mjs", DYNAMIC),
+        ImportRef("./d.js", URL),
+        ImportRef("../e.wasm", URL),
+    }
+    assert not any(ref.runtime for ref in refs if ref.kind == URL)
+
+
+@pytest.mark.parametrize(
+    ("specifier", "expected"),
+    [
+        ("./a.js?raw", "./a.js"),
+        ("./a.js#frag", "./a.js"),
+        ("./a.js?x=1#y", "./a.js"),
+        ("#internal/a", "#internal/a"),
+        ("#internal/a?raw", "#internal/a"),
+        ("./a.js", "./a.js"),
+    ],
+)
+def test_strip_query(specifier, expected):
+    assert strip_query(specifier) == expected
+
+
+@pytest.mark.parametrize("treesitter", [True, False], ids=["treesitter", "regex"])
+def test_specifier_query_strings_still_resolve(tmp_path, monkeypatch, treesitter):
+    if treesitter and not _TREESITTER:
+        pytest.skip("needs tree-sitter with the tsx grammar")
+    if not treesitter:
+        monkeypatch.setattr(imports_mod, "_parser", lambda: None)
+    _write(tmp_path, "src/raw.ts")
+    _write(tmp_path, "src/fresh.mjs")
+    _write(
+        tmp_path,
+        "src/main.ts",
+        "import text from './raw.js?raw';\n"
+        "export const load = (n) => import(`./fresh.mjs?copy=${n}`);\n",
+    )
+    graph = deps_detector_mod.build_dep_graph(tmp_path)
+    assert graph[_key(tmp_path, "src/main.ts")]["imports"] == {
+        _key(tmp_path, "src/raw.ts"),
+        _key(tmp_path, "src/fresh.mjs"),
+    }
