@@ -44,6 +44,23 @@ def matches_exclusion(rel_path: str, exclusion: str) -> bool:
     return False
 
 
+def exclusion_covers_path(rel_path: str, exclusion: str) -> bool:
+    """Whether *exclusion* prunes *rel_path* itself or one of its ancestors.
+
+    *rel_path* is project-relative. An exclusion matching only files or
+    directories inside *rel_path* does not cover it.
+    """
+    parts = Path(rel_path.removeprefix("./")).parts
+    if not parts or parts == (".",) or parts[0] == "..":
+        return False
+    whole_dir = exclusion.removesuffix("/**").removesuffix("/*")
+    for depth in range(1, len(parts) + 1):
+        prefix = "/".join(parts[:depth])
+        if matches_exclusion(prefix, exclusion) or matches_exclusion(prefix, whole_dir):
+            return True
+    return False
+
+
 def normalize_path_separators(path: str) -> str:
     return path.replace("\\", "/")
 
@@ -340,6 +357,7 @@ def exclusive_file_lock(
 __all__ = [
     "LockOrderError",
     "count_lines",
+    "exclusion_covers_path",
     "exclusive_file_lock",
     "matches_exclusion",
     "normalize_path_separators",

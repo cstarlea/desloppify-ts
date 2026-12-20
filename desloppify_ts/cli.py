@@ -19,6 +19,7 @@ from desloppify_ts.app.commands.helpers.lang import resolve_lang
 from desloppify_ts.app.commands.helpers.state import state_path
 from desloppify_ts.app.commands.registry import CommandHandler, get_command_handlers
 from desloppify_ts.base.config import load_config
+from desloppify_ts.base.discovery.file_paths import exclusion_covers_path
 from desloppify_ts.base.discovery.paths import get_default_scan_path, get_project_root
 from desloppify_ts.base.discovery.source import set_exclusions
 from desloppify_ts.base.exception_sets import CommandError
@@ -49,9 +50,42 @@ def create_parser() -> argparse.ArgumentParser:
     return _create_parser(detector_names=_get_detector_names())
 
 
+def _bypass_exclusions_covering_path(
+    persisted: list[str], explicit_path: str | None
+) -> list[str]:
+    """Drop config excludes that cover an explicitly named ``--path``.
+
+    Naming a directory the config excludes (``scan --path services/api``
+    with ``exclude: ["services"]``) means "scan this one"; exclusions inside
+    the path still apply.
+    """
+    if not explicit_path or not persisted:
+        return persisted
+    project_root = get_project_root()
+    try:
+        rel_path = Path(explicit_path).resolve().relative_to(project_root.resolve())
+    except (OSError, ValueError):
+        return persisted
+    rel_posix = rel_path.as_posix()
+    bypassed = [e for e in persisted if exclusion_covers_path(rel_posix, e)]
+    if not bypassed:
+        return persisted
+    print(
+        colorize(
+            f"  Not excluding {', '.join(bypassed)} (from config): "
+            f"--path names {rel_posix} explicitly",
+            "dim",
+        ),
+        file=sys.stderr,
+    )
+    return [e for e in persisted if e not in bypassed]
+
+
 def _apply_persisted_exclusions(
     args: argparse.Namespace,
     config: Mapping[str, Any],
+    *,
+    explicit_path: str | None = None,
 ) -> None:
     """Merge CLI --exclude with persisted config.exclude and apply globally."""
     cli_exclusions = getattr(args, "exclude", None) or []
@@ -61,6 +95,7 @@ def _apply_persisted_exclusions(
         if isinstance(persisted_raw, list)
         else []
     )
+    persisted = _bypass_exclusions_covering_path(persisted, explicit_path)
     combined = list(cli_exclusions) + [e for e in persisted if e not in cli_exclusions]
     if not combined:
         return
@@ -204,13 +239,15 @@ def _resolve_default_path(args: argparse.Namespace) -> None:
     )
 
 
-def _load_shared_runtime(args: argparse.Namespace) -> None:
+def _load_shared_runtime(
+    args: argparse.Namespace, *, explicit_path: str | None = None
+) -> None:
     """Load config/state and attach shared objects to parsed args."""
     config = load_config()
 
     state_file = state_path(args)
     state = load_state(state_file)
-    _apply_persisted_exclusions(args, config)
+    _apply_persisted_exclusions(args, config, explicit_path=explicit_path)
 
     args.runtime = CommandRuntime(config=config, state=state, state_path=state_file)
     current_runtime_context().allow_tool_download = bool(
@@ -357,8 +394,9 @@ def main() -> None:
                 # Commands that may save hold the state and plan locks from
                 # before the first load until they return (CE-4).
                 with command_lock(args):
+                    explicit_path = getattr(args, "path", None)
                     _resolve_default_path(args)
-                    _load_shared_runtime(args)
+                    _load_shared_runtime(args, explicit_path=explicit_path)
                     handler = _resolve_handler(args.command)
                     handler(args)
     except CommandError as exc:
