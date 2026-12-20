@@ -26,6 +26,9 @@ from desloppify_ts.engine.policy.zones import (
     filter_entries,
     should_skip_issue,
 )
+from desloppify_ts.languages._framework.base.shared_phases import (
+    find_external_test_files,
+)
 from desloppify_ts.languages._framework.base.types import LangRuntimeContract
 from desloppify_ts.languages._framework.frameworks.detection import (
     injected_class_decorators,
@@ -250,6 +253,9 @@ def find_orphans(
             | {f for f, node in graph.items() if node.get("url_referrers")},
             package_roots=[p.directory for p in packages or ()],
             entry_conventions=framework_entry_conventions(),
+            imported_from_outside=deps_detector_mod.imported_from_outside(
+                path, find_external_test_files(path, lang), graph
+            ),
         ),
     )
     orphan_entries = filter_entries(lang.zone_map, orphan_entries, "orphaned")

@@ -240,6 +240,43 @@ def build_dep_graph(
     return finalize_graph(dict(graph))
 
 
+def imported_from_outside(
+    path: Path, files: set[str], graph: dict[str, dict[str, Any]]
+) -> set[str]:
+    """Graph nodes that *files* (outside the scan, e.g. external tests) import.
+
+    The files stay out of the graph, so coupling, cycles and fan-in are
+    unchanged; only the importers they would add are reported.
+    """
+    if not files or not graph:
+        return set()
+    project_root = get_project_root()
+    resolver = ModuleResolver(path, project_root)
+    extractor = ImportExtractor()
+    candidates = list(graph)
+    found: set[str] = set()
+    for filepath in files:
+        source = resolve_path(filepath)
+        for ref in extractor.extract(source):
+            if ref.kind in (GLOB, DYNAMIC_PREFIX):
+                tsconfig_root, tsconfig_paths = resolver.tsconfigs.for_file(source)
+                found.update(
+                    _pattern_targets(
+                        ref,
+                        source,
+                        tsconfig_paths,
+                        tsconfig_root,
+                        project_root,
+                        candidates,
+                    )
+                )
+                continue
+            target = resolver.resolve(ref.specifier, source)
+            if target is not None:
+                found.add(target)
+    return found & graph.keys()
+
+
 def cmd_deps(args: Any) -> None:
     """Show dependency info for a specific file or top coupled files."""
     graph = build_dep_graph(Path(args.path))

@@ -200,6 +200,9 @@ class OrphanedDetectionOptions:
     package_roots: list[Path] | None = None
     # File-system conventions of the frameworks the language knows.
     entry_conventions: tuple[EntryConventions, ...] = ()
+    # Graph nodes imported by files outside the scan (tests found in the
+    # repository's test folders), which the graph does not hold.
+    imported_from_outside: set[str] | None = None
 
 
 class FrameworkConventions:
@@ -305,6 +308,7 @@ def detect_orphaned_files(
     alias_resolver = resolved_options.alias_resolver
 
     entry_files = resolved_options.entry_files or set()
+    imported_from_outside = resolved_options.imported_from_outside or set()
     conventions = (
         FrameworkConventions(
             path, resolved_options.package_roots, resolved_options.entry_conventions
@@ -320,7 +324,7 @@ def detect_orphaned_files(
     total_files = len(graph)
     entries = []
     for filepath, entry in graph.items():
-        if entry["importer_count"] > 0:
+        if entry["importer_count"] > 0 or filepath in imported_from_outside:
             continue
 
         # Graphs may carry nodes that are not scored source files (e.g. Razor

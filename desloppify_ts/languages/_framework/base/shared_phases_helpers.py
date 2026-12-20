@@ -113,8 +113,8 @@ def _find_external_test_files(
     extra = set()
     path_root = path.resolve()
     project_root = get_project_root_fn()
-    test_dirs = lang.external_test_dirs or ["tests", "test"]
-    exts = tuple(lang.test_file_extensions or lang.extensions)
+    test_dirs = getattr(lang, "external_test_dirs", None) or ["tests", "test"]
+    exts = tuple(getattr(lang, "test_file_extensions", None) or lang.extensions)
     for base in _external_test_roots(path_root, project_root):
         for test_dir in test_dirs:
             directory = base / test_dir

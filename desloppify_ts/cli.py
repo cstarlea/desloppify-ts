@@ -203,6 +203,20 @@ def _project_root_from_scan_path(
     return start
 
 
+def _anchor_relative_path_to_cwd(args: argparse.Namespace) -> None:
+    """Make a relative ``--path`` absolute once the project root is not the cwd.
+
+    The path was typed relative to the cwd, but discovery reads relative paths
+    against the project root: ``cd services/api && scan --path .`` with the
+    root inferred at the repo would otherwise scan the whole repo.
+    """
+    path = getattr(args, "path", None)
+    if not path or Path(path).is_absolute():
+        return
+    if get_project_root() != Path.cwd().resolve():
+        args.path = str(Path(path).resolve())
+
+
 def _resolve_default_path(args: argparse.Namespace) -> None:
     """Fill args.path from the last scan's path, else the language default.
 
@@ -381,6 +395,7 @@ def main() -> None:
                 )
             if inferred is not None:
                 runtime.project_root = inferred
+                _anchor_relative_path_to_cwd(args)
             runtime.state_dir = _external_state_dir(
                 getattr(args, "state", None), get_project_root()
             )
