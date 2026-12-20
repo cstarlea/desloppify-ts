@@ -25,8 +25,24 @@ MOCK = "mock"  # vi.mock('./x') / jest.mock('./x')
 REFERENCE = "reference"  # /// <reference path="./x" />
 GLOB = "glob"  # import.meta.glob('./pages/*.tsx'), specifier is the pattern
 DYNAMIC_PREFIX = "dynamic_prefix"  # import(`./pages/${name}`), specifier is the prefix
+URL = "url"  # new URL('./worker.js', import.meta.url), a file loaded by URL
 
-DEFERRED_KINDS = frozenset({DYNAMIC, MOCK, REFERENCE, RESOLVE, GLOB, DYNAMIC_PREFIX})
+DEFERRED_KINDS = frozenset(
+    {DYNAMIC, MOCK, REFERENCE, RESOLVE, GLOB, DYNAMIC_PREFIX, URL}
+)
+
+
+def strip_query(specifier: str) -> str:
+    """*specifier* without a ``?query`` or ``#hash`` suffix (``./a.js?raw``).
+
+    A leading ``#`` is a package subpath import, not a hash.
+    """
+    cut = len(specifier)
+    for mark in "?#":
+        at = specifier.find(mark, 1)
+        if at != -1:
+            cut = min(cut, at)
+    return specifier[:cut]
 
 
 @dataclass(frozen=True)
@@ -179,7 +195,10 @@ def _call_expression(node, out: list[ImportRef]) -> None:
             out.append(ImportRef(value, DYNAMIC))
             return
         prefix = _template_prefix(arg)
-        if prefix:
+        if prefix and strip_query(prefix) != prefix:
+            # import(`./m.js?copy=${n}`): only the query varies.
+            out.append(ImportRef(strip_query(prefix), DYNAMIC))
+        elif prefix:
             out.append(ImportRef(prefix, DYNAMIC_PREFIX))
         return
     if function.type == "identifier" and _text(function) == "require":
@@ -208,6 +227,22 @@ def _call_expression(node, out: list[ImportRef]) -> None:
                 out.append(ImportRef(pattern, GLOB))
 
 
+def _new_expression(node, out: list[ImportRef]) -> None:
+    """``new URL('./x.js', import.meta.url)``: a file referenced relative to this one."""
+    constructor = node.child_by_field_name("constructor")
+    if constructor is None or _text(constructor) != "URL":
+        return
+    args = node.child_by_field_name("arguments")
+    if args is None:
+        return
+    values = [c for c in args.named_children if c.type != "comment"]
+    if len(values) != 2 or "".join(_text(values[1]).split()) != "import.meta.url":
+        return
+    value = _string_value(values[0])
+    if value is not None and value.startswith(("./", "../")):
+        out.append(ImportRef(value, URL))
+
+
 def _walk(root, out: list[ImportRef]) -> None:
     stack = [root]
     while stack:
@@ -220,6 +255,8 @@ def _walk(root, out: list[ImportRef]) -> None:
             _export_statement(node, out)
         elif node_type == "call_expression":
             _call_expression(node, out)
+        elif node_type == "new_expression":
+            _new_expression(node, out)
         elif node_type == "comment":
             match = _REFERENCE_RE.match(_text(node))
             if match:
@@ -275,6 +312,15 @@ _FALLBACK_PATTERNS = (
         False,
     ),
     (re.compile(r"""\bimport\s*\(\s*['"`]([^'"`$]+)['"`]\s*\)"""), DYNAMIC, False),
+    (re.compile(r"""\bimport\s*\(\s*`([^`$?#]+)[?#][^`]*`\s*\)"""), DYNAMIC, False),
+    (
+        re.compile(
+            r"""\bnew\s+URL\s*\(\s*(?:'(\.\.?/[^']+)'|"(\.\.?/[^"]+)"|`(\.\.?/[^`$]+)`)"""
+            r"""\s*,\s*import\s*\.\s*meta\s*\.\s*url\s*\)"""
+        ),
+        URL,
+        False,
+    ),
     (re.compile(r"""\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)"""), REQUIRE, False),
     (
         re.compile(r"""\brequire\.resolve\s*\(\s*['"]([^'"]+)['"]\s*\)"""),
@@ -295,7 +341,8 @@ def extract_imports_regex(text: str) -> list[ImportRef]:
     code = _LINE_COMMENT_RE.sub(r"\1", _BLOCK_COMMENT_RE.sub("", text))
     for pattern, kind, type_only in _FALLBACK_PATTERNS:
         refs.extend(
-            ImportRef(m.group(1), kind, type_only) for m in pattern.finditer(code)
+            ImportRef(next(g for g in m.groups() if g), kind, type_only)
+            for m in pattern.finditer(code)
         )
     return refs
 
@@ -393,7 +440,9 @@ __all__ = [
     "RESOLVE",
     "SIDE_EFFECT",
     "STATIC",
+    "URL",
     "extract_imports_regex",
     "extract_mdx_imports",
     "extract_imports_treesitter",
+    "strip_query",
 ]

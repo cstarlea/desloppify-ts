@@ -249,7 +249,8 @@ def find_orphans(
             # already, so no suffix-matched dynamic import fallback here.
             entry_files=(entries.all if entries else set())
             | auto_import_entries(path)
-            | url_entries(path, framework_static_dirs()),
+            | url_entries(path, framework_static_dirs())
+            | {f for f, node in graph.items() if node.get("url_referrers")},
             package_roots=[p.directory for p in packages or ()],
             entry_conventions=framework_entry_conventions(),
             imported_from_outside=deps_detector_mod.imported_from_outside(

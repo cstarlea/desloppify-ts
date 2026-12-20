@@ -22,6 +22,7 @@ from desloppify_ts.languages.typescript.detectors.deps.imports import (
     DYNAMIC_PREFIX,
     GLOB,
     MOCK,
+    URL,
     ImportExtractor,
 )
 from desloppify_ts.languages.typescript.detectors.deps.packages import workspace_entries
@@ -447,7 +448,7 @@ def parse_test_import_specs(content: str) -> list[str]:
     return [
         ref.specifier
         for ref in _extractor().extract_text(content)
-        if ref.kind not in (MOCK, GLOB, DYNAMIC_PREFIX)
+        if ref.kind not in (MOCK, GLOB, DYNAMIC_PREFIX, URL)
     ]
 
 

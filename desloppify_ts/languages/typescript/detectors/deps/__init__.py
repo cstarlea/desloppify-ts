@@ -26,6 +26,7 @@ from desloppify_ts.engine.detectors.graph import (
 from desloppify_ts.languages.typescript.detectors.deps.imports import (
     DYNAMIC_PREFIX,
     GLOB,
+    URL,
     ImportExtractor,
     ImportRef,
     extract_imports_regex,
@@ -152,6 +153,10 @@ def build_dep_graph(
     ``deferred_imports`` holds targets reached only through type-only, dynamic,
     mock or triple-slash references: real dependencies, but not ones that run
     at module initialization, so they can't form an import cycle.
+    A file that others load by URL (``new URL('./worker.js', import.meta.url)``)
+    gets ``url_referrers``: it runs as its own entry (a worker, a child
+    process), so the reference is no import edge but keeps it from being
+    orphaned.
     """
     del roslyn_cmd
     graph: dict[str, dict[str, Any]] = defaultdict(
@@ -173,6 +178,7 @@ def build_dep_graph(
             resolved = resolve_path(filepath)
             graph[resolved]
             seeded.append(resolved)
+    seeded_set = set(seeded)
 
     runtime_edges: dict[str, set[str]] = defaultdict(set)
     pattern_refs: list[tuple[str, str, ImportRef]] = []
@@ -195,6 +201,13 @@ def build_dep_graph(
                 continue
             if ref.kind in (GLOB, DYNAMIC_PREFIX):
                 pattern_refs.append((filepath, source_resolved, ref))
+                continue
+            if ref.kind == URL:
+                target = resolver.resolve(module_path, source_resolved)
+                if target in seeded_set and target != source_resolved:
+                    graph[target].setdefault("url_referrers", set()).add(
+                        source_resolved
+                    )
                 continue
             target = resolver.resolve(module_path, source_resolved)
             if target is not None:
